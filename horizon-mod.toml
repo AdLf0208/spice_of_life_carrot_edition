@@ -1,6 +1,6 @@
 id = "solcarrot"
 name = "Spice of Life: Carrot Edition"
-version = "0.2.0"
+version = "0.2.2"
 description = """A port of Spice of Life: Carrot Edition for Horizon: every player keeps the set of
 foods they have eaten, and each configured milestone of unique foods raises their max health by
 2 * hearts_per_milestone (default 5/10/15/20/25 foods, +2 hearts each, so 5 foods reach 24).
@@ -22,5 +22,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "0b14f8acfd97fa2c750e42795249dcc981178ca4"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

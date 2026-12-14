@@ -200,12 +200,26 @@ impl Hooks for Mod {
             CommandSource::Player { player, .. } => Some(*player),
             _ => None,
         };
+        let permission = match event.source {
+            CommandSource::Player { permission, .. } => Some(*permission),
+            _ => None,
+        };
         let Some(target) = target.or(sender) else {
             let _ = host
                 .commands()
                 .feedback(Text::literal("A player, or a player target, is needed"));
             return Flow::Cancel;
         };
+        // Another player's food history is their own: `size` names only the sender's own state,
+        // or any player when the console (a non-player source) runs it. `sync` and `clear` already
+        // only act on the sender's own state; this closes the one read that could name anyone.
+        let is_self = sender.map(PlayerRef::uuid) == Some(target.uuid());
+        if !may_query_other(is_self, permission) {
+            let _ = host
+                .commands()
+                .feedback(Text::literal("You may only check your own food list."));
+            return Flow::Cancel;
+        }
         let uuid = target.uuid();
         match command {
             FoodCommand::Size(_) => {
@@ -260,6 +274,12 @@ impl Hooks for Mod {
         }
         Flow::Cancel
     }
+}
+
+/// Whether a source may read `target`'s food history: the player themselves, or a non-player
+/// source (the console, a command block, a function) — never one player asking about another.
+fn may_query_other(is_self: bool, permission: Option<mod_api::PermissionLevel>) -> bool {
+    is_self || permission.is_none()
 }
 
 /// The `/foodlist` usage the dispatcher parsed, with its typed target: the variant names the
@@ -474,5 +494,21 @@ mod tests {
     fn an_argument_that_is_not_a_player_is_refused() {
         let argument = CommandArgumentValue::String("Alex".to_owned());
         assert_eq!(requested(&words("foodlist size"), Some(&argument)), None);
+    }
+
+    #[test]
+    fn another_players_history_is_not_a_players_to_read() {
+        use mod_api::PermissionLevel::{Admins, All, Gamemasters, Moderators, Owners};
+        assert!(
+            may_query_other(true, Some(All)),
+            "your own history is yours"
+        );
+        for level in [All, Moderators, Gamemasters, Admins, Owners] {
+            assert!(
+                !may_query_other(false, Some(level)),
+                "no player's command level reads another player's history"
+            );
+        }
+        assert!(may_query_other(false, None), "the console may");
     }
 }

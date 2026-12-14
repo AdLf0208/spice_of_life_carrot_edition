@@ -1,65 +1,57 @@
-# Spice of Life: Carrot Edition — a Horizon port
+# Spice of Life: Carrot Edition — Horizon port
 
-**Spice of Life: Carrot Edition** is a Minecraft mod. Motivating people to explore new foods with the carrot, not the stick. This repository is a **port of it to [Horizon](https://github.com/horizon-rust/horizon)**, the Rust engine for Minecraft Java 26.3. It carries the complete source of the port plus the content files it ships, and installs as a single `.hmod` package.
+A clean-room Rust port of **Spice of Life: Carrot Edition 1.21.1-1.16.6**
+(`Cazsius/Spice-of-Life-Carrot-Edition`, LGPL-2.1) to Horizon / Minecraft Java 26.3.
 
-Upstream: [Cazsius/Spice-of-Life-Carrot-Edition](https://github.com/Cazsius/Spice-of-Life-Carrot-Edition) — licence **LGPL-2.1-only**.
+Every player keeps the set of foods they have eaten. Each configured milestone of unique
+foods raises their maximum health by `2 * hearts_per_milestone` — with the defaults
+(5/10/15/20/25 foods, 2 hearts each) the fifth food takes a player from 20 to 24 health and
+the twenty-fifth to 40. A re-eaten food, a filtered food (below `minimum_food_value`,
+blacklisted, or outside a non-empty whitelist) and a consumable that is not food do not
+count. `/foodlist size|sync|clear [target]` stands in for the food book item and its screen,
+which this slice does not carry.
 
-| | |
-|---|---|
-| Upstream mod | Spice of Life: Carrot Edition ([source](https://github.com/Cazsius/Spice-of-Life-Carrot-Edition)) |
-| Ported to | Horizon 0b14f8a, Minecraft Java 26.3, mod API `0.2` |
-| Package | `solcarrot.hmod` (install it with the Horizon launcher) |
-| Licence | **LGPL-2.1-only** — the upstream mod's licence; see [Licence and credit](#licence-and-credit) |
+## The package (flat SDK layout, mod API 0.2)
 
-## What this port implements
-
-- **History**: one per player, a set of food **item ids**. A food is recorded
-- **Milestones**: `milestones` (default `5,10,15,20,25`) count unique counted
-- **Health update**: the modifier id is `solcarrot:health_gained` and current
-- **Feed back**: the first food of a run and every new milestone stay silent in
-- **Reset**: `/foodlist clear [target]` (level 2) clears the history and drops
-- **Status**: `/foodlist size [target]` reports the counted total and the next
-- **Creative**: `limit_progression_to_survival = true` skips tracking when the
-
-## Not yet ported
-
-- **No in-game run at `0b14f8a`.** `horizon-launcher` is not installed here and no game build
-- **The stderr log line is gone** (no log service in the SDK; trap 17). The e2e never
-- **The config is read once**, at `server_about_to_start`, as upstream's server config was;
-- **No nutrition accessor in the SDK** (trap 5): the port reads the `minecraft:food`
-- **`/foodlist <sub> <target>` now takes a vanilla `player` argument**, so an unknown name is
-- Still deferred from slice 1 (unchanged): the food book item/recipe/GUI, tooltips, client
-
-## Installing
-
-1. Install the [Horizon launcher](https://github.com/horizon-rust/horizon/releases) (0.2.70 or newer).
-2. Add `solcarrot.hmod` to the instance's mods.
-3. The package is pinned to a specific Horizon build; the launcher checks that pin.
-
-## Licence and credit
-
-Spice of Life: Carrot Edition was created by its upstream authors; the code, models and assets in the original mod
-remain theirs and are used here under **LGPL-2.1-only**. The Rust in this repository is a clean-room
-rewrite for Horizon, not a translation of the original source.
-
-- `LICENSE` — the upstream licence text.
-- `LICENSE-NOTICE.md` — what this port carries and where it came from.
-- The upstream project: https://github.com/Cazsius/Spice-of-Life-Carrot-Edition
-
-## Technical details
-
-```
-horizon-mod.toml   package manifest (id, version, api, [native] pin)
-Cargo.toml         the crate; depends on `horizon-mod-api` from the fetched SDK
-src/               lib.rs (the one `impl Hooks`), runtime.rs (pure logic + tests), glue
-assets/ data/      the content the package ships
-tools/             content generators and the e2e scenario
+```text
+solcarrot.hmod          the delivered package (built by `cargo horizon-mod build`)
+horizon-mod.toml        the manifest and the only identity: id, version, api, [native] pins
+Cargo.toml              one crate; its only dependency is the pinned SDK's API crate
+src/lib.rs              the one `impl mod_api::Hooks` — the nine moments, the health write,
+                        the three /foodlist usages
+src/config.rs           config/solcarrot.conf through the host's own config service
+src/store.rs            the history file in the save's mod data folder
+src/runtime.rs          the pure rules (food set, filters, milestones, health maths, the
+                        config and history formats) with their unit tests
+LICENSE                 LGPL-2.1, the upstream licence
+LICENSE-NOTICE.md       licence provenance
+tools/e2e.sh            the in-game scenario (needs a launcher-built game; see its header)
+notes.md                scope, hook table, deviations, gaps, verification
+FINDINGS.md             the upstream behaviour and where it was read
 ```
 
-- Build: `cargo horizon-mod build` (packages; it does not compile against the game).
-- Test: `cargo test`, `cargo clippy --all-targets -- -D warnings`.
-- In-game: `ports/tools/launcher-game.sh run solcarrot` in the campaign tree, or install the
-  `.hmod` and play; the harness scenario is `tools/e2e.sh`.
+There is no `compatibility.json`, `mixins/`, `horizon-mixin.toml`, plan/injection schema or
+`rust-toolchain.toml`: Horizon's mod-API merge retired the `.hnmod` container, and none of
+them is part of an SDK package.
 
-This repository is generated from the campaign's port at `ports/solcarrot/`; the port's own
-`notes.md` is the full record (decisions, traps, evidence).
+## Building
+
+```sh
+ports/tools/build-slot.sh run --job sdk-solcarrot --port ports/solcarrot --step test \
+    -- bash -c 'cd ports/solcarrot && cargo test'
+ports/tools/build-slot.sh run --job sdk-solcarrot --port ports/solcarrot --step build \
+    -- bash -c 'cd ports/solcarrot && rm -f Cargo.lock && cargo horizon-mod build'
+ports/tools/build-slot.sh run --job sdk-solcarrot --port ports/solcarrot --step check \
+    -- bash -c 'cd ports/solcarrot && cargo horizon-mod check solcarrot.hmod &&
+        cargo horizon-mod fits solcarrot.hmod --build nightly'
+```
+
+`cargo horizon-mod` fetches the pinned SDK into `.horizon/sdk/` (gitignored, never packed).
+`build` packs the `.hmod`; the game build is the launcher's
+(`horizon-launcher native-build . --instance <instance> --trust-native-code`).
+
+## Licence
+
+LGPL-2.1, the same licence as the original: this port may be redistributed and modified under
+it, with the complete corresponding source travelling along — that is what this directory is.
+Publishing still needs the campaign maintainer's approval.

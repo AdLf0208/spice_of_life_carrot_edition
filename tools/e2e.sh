@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 # In-game check for Spice of Life: Carrot Edition slice 1.
 #
-# STATUS (2026-11-18, SDK package at 0b14f8a): this script was last run against the retired
-# `.hnmod` bundle (`evidence/solcarrot/e2e*.log`, pin `1d63e0a5`). Horizon retired that
-# container, so the mod now loads from a flat `.hmod` built by the launcher:
+# STATUS (2026-11-18 SDK at 0b14f8a; re-cut to 7ec3f5b 2026-12-14): this script was last
+# run against the retired `.hnmod` bundle (`evidence/solcarrot/e2e*.log`, pin `1d63e0a5`).
+# Horizon retired that container, so the mod now loads from a flat `.hmod` built by the
+# launcher:
 #
-#   horizon-launcher native-build ports/solcarrot --instance <i> --trust-native-code
-#   GAME=<that instance's horizon-client> CTL=<horizon-ctl> tools/e2e.sh
+#   ports/tools/launcher-game.sh build solcarrot --rebuild
+#   eval "$(ports/tools/launcher-game.sh env solcarrot)"   # GAME/CTL/CONTROL_GAME/RES
+#   ports/tools/build-slot.sh e2e --job recut-solcarrot --port ports/solcarrot -- \
+#       bash ports/solcarrot/tools/e2e.sh
+#
+# Legs: default PASS EXIT:0 (own-player size/sync/clear, milestone progress parsed,
+# LAN-guest exact refusal "You may only check your own food list."); MODE=control
+# (hearts_per_milestone=0) PASS EXIT:0; CONTROL=1 (CONTROL_GAME, no package) PASS
+# EXIT:0 only if `/foodlist size` is refused and five foods leave max health 20;
+# SELFTEST=1 inverts the fifth-food health expectation (FAIL EXIT:1);
+# CONTROL=1 SELFTEST=1 inverts the refusal expectation (FAIL EXIT:1).
 #
 # Two paths moved with the SDK and are the only edits since the last run:
 #   - the history file is `<save>/horizon-mod-data/solcarrot/foods.tsv` (the host's own
@@ -37,18 +47,30 @@ CTL=${CTL:-$PORT/target/horizon-cargo/fast/horizon-ctl}
 GAME=${GAME:-$PORT/target/horizon-cargo/fast/horizon-client}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
 SOCK=${SOCK:-/tmp/opencode/solcarrot-e2e.sock}
+GSOCK=${GSOCK:-/tmp/opencode/solcarrot-e2e-guest.sock}
 MODE=${MODE:-default}
+SELFTEST=${SELFTEST:-0}
+CONTROL=${CONTROL:-0}
+CONTROL_GAME=${CONTROL_GAME:-}
 WORLD=SolCarrotE2E
 # The world's mod data folder, where the SDK's file service keeps the history.
 STORE_DIR=${STORE_DIR:-horizon-mod-data/solcarrot}
 
-[ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL" >&2; exit 1; }
-[ -x "$GAME" ] || { echo "missing horizon-client: $GAME" >&2; exit 1; }
+if [ "$CONTROL" = 1 ]; then
+    [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
+    GAME=$CONTROL_GAME
+fi
+[ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL" >&2; echo "EXIT:1"; exit 1; }
+[ -x "$GAME" ] || { echo "missing horizon-client: $GAME" >&2; echo "EXIT:1"; exit 1; }
 [ -d "$RES/assets" ] || { echo "missing prepared resources: $RES" >&2; exit 1; }
 
 SCRATCH=$(mktemp -d /tmp/opencode/solcarrot-home.XXXXXX)
-# The instance's config folder, where the mod reads `config/solcarrot.conf` from.
-CONFIG_DIR=${CONFIG_DIR:-$SCRATCH/game/config}
+# The instance's config folder. Measured on the launcher game at 7ec3f5b (config
+# probe, evidence/solcarrot-recut7ec3f5b/config-probe.log): the host's config service
+# root is $XDG_CONFIG_HOME itself, so the mod writes/reads $XDG_CONFIG_HOME/solcarrot.conf
+# there — NOT $HORIZON_HOME/config (the retired bundle's path; writing hearts=0 there
+# left the bonus on and the MODE=control leg rightly failed).
+CONFIG_DIR=${CONFIG_DIR:-$SCRATCH/config}
 export HORIZON_HOME=$SCRATCH/game
 export HORIZON_LAUNCHER_HOME=$SCRATCH/launcher
 export XDG_DATA_HOME=$SCRATCH/data
@@ -71,6 +93,16 @@ size() {
     ctl chat "/foodlist size" >/dev/null
     ctl wait 5 >/dev/null
     ctl messages 8 | jq -r '.chat[]' | grep -o '[0-9]* unique foods eaten' | head -1 | awk '{print $1}'
+}
+progress() {
+    # The line under the size line; run right after size()/chat so it is in the tail.
+    ctl messages 8 | jq -r '.chat[]' | grep -o 'Next milestone at [0-9]* foods ([0-9]* to go)' | head -1 || true
+}
+expect_progress() {
+    local got
+    got=$(progress)
+    [ "$got" = "$1" ] || fail "expected milestone progress '$1', got '${got:-nothing}'"
+    echo "milestone progress: $got"
 }
 eat() {
     ctl give "$1" 1
@@ -101,9 +133,13 @@ trap cleanup EXIT
 launch() {
     rm -f "$SOCK"
     cd "$SCRATCH"
-    "$CTL" --socket "$SOCK" launch \
+    local started
+    started=$("$CTL" --socket "$SOCK" launch \
         --game "$GAME" --world "$WORLD" --seed 20261103 --creative --headless --wait \
-        --resources "$RES"
+        --resources "$RES")
+    # `launch --wait` answers with the server-side state, the player's name included.
+    HOST_NAME=$(jq -r '.server.name // empty' <<<"$started")
+    echo "  host player: ${HOST_NAME:-<unknown>}"
     ctl wait-ready 120
     ctl wait 10
     ctl command "execute in minecraft:the_end run tp @s 0.5 64 0.5"
@@ -131,6 +167,41 @@ echo "== launch (creative, The End arena) =="
 launch
 expect_health 20 "baseline"
 
+if [ "$CONTROL" = 1 ]; then
+    echo "== control (no package): /foodlist size must be refused =="
+    ctl chat "/foodlist size" >/dev/null
+    ctl wait 5 >/dev/null
+    chat_tail=$(ctl messages 12 | jq -r '.chat[]' || true)
+    echo "control chat tail: $(echo "$chat_tail" | tail -n 5 | tr '\n' '|')"
+    unique_line=$(echo "$chat_tail" | grep -m1 'unique foods eaten' || true)
+    # Vanilla's exact unknown-command line at this pin (styled key command.unknown.command;
+    # measured in control-probe.log). Matching the echoed "foodlist size<--[HERE]" line
+    # instead would pass on the command echo alone — that was the first attempt's bug.
+    refusal_line=$(echo "$chat_tail" | grep -m1 -F 'Unknown or incomplete command. See below for error' || true)
+    echo "control refusal line: ${refusal_line:-<none>}"
+    if [ "$SELFTEST" = 1 ]; then
+        [ -n "$unique_line" ] || fail "SELFTEST control: expected a unique-foods line without the package, got refusal '${refusal_line:-nothing}'"
+    else
+        [ -z "$unique_line" ] || fail "control (no package) answered a food list: $unique_line"
+        [ "$refusal_line" = 'Unknown or incomplete command. See below for error' ] || fail "control (no package): no exact vanilla unknown-command refusal for /foodlist size in chat tail"
+    fi
+    for food in minecraft:apple minecraft:bread minecraft:carrot minecraft:baked_potato minecraft:cooked_beef; do
+        eat "$food"
+    done
+    expect_health 20 "control (no package): five foods leave max health 20"
+    ctl quit >/dev/null 2>&1 || true
+    trap - EXIT
+    rm -rf "$SCRATCH"
+    if [ "$SELFTEST" = 1 ]; then
+        echo "FAIL: SELFTEST control reached the end without failing"
+        echo "EXIT:1"
+        exit 1
+    fi
+    echo "CONTROL PASS: no package refused /foodlist size and five foods left max health 20"
+    echo "EXIT:0"
+    exit 0
+fi
+
 echo "== a use released before it finishes is not counted =="
 # 0.6 s of a 1.6 s food use: the release is a `use_item_stop`, not a finish, so
 # the exact finished-use hook must not record it (the old tick sampling had to
@@ -142,6 +213,7 @@ ctl use-item --hold 0.6
 ctl wait 6
 n=$(size)
 [ "$n" = 0 ] || fail "a released-early food was counted ($n)"
+expect_progress "Next milestone at 5 foods (5 to go)"
 expect_health 20 "released early"
 
 echo "== eat apple, bread, carrot, baked potato =="
@@ -151,16 +223,20 @@ done
 expect_health 20 "four foods: below the first milestone"
 n=$(size)
 [ "$n" = 4 ] || fail "expected 4 unique foods before the fifth, got $n"
+expect_progress "Next milestone at 5 foods (1 to go)"
 
 echo "== fifth food reaches the first milestone =="
 eat minecraft:cooked_beef
-if [ "$MODE" = control ]; then
+if [ "$SELFTEST" = 1 ]; then
+    expect_health 20 "SELFTEST: inverted fifth-food expectation (must fail)"
+elif [ "$MODE" = control ]; then
     expect_health 20 "control: config turns the bonus off"
 else
     expect_health 24 "five foods: first milestone (+2 hearts)"
 fi
 n=$(size)
 [ "$n" = 5 ] || fail "expected 5 unique foods, got $n"
+expect_progress "Next milestone at 10 foods (5 to go)"
 
 echo "== a known food and a sixth new food do not raise it again =="
 eat minecraft:apple
@@ -169,6 +245,7 @@ eat minecraft:cooked_chicken
 expect_health "$(if [ "$MODE" = control ]; then echo 20; else echo 24; fi)" "sixth new food below the next milestone"
 n=$(size)
 [ "$n" = 6 ] || fail "expected 6 unique foods, got $n"
+expect_progress "Next milestone at 10 foods (4 to go)"
 
 echo "== a potion is a consumable but not food =="
 eat minecraft:potion
@@ -181,6 +258,7 @@ ctl wait 8
 expect_health 20 "clear drops the bonus"
 n=$(size)
 [ "$n" = 0 ] || fail "expected 0 foods after clear, got $n"
+expect_progress "Next milestone at 5 foods (5 to go)"
 
 if [ "$MODE" = control ]; then
     ctl quit >/dev/null 2>&1 || true
@@ -208,9 +286,51 @@ launch
 expect_health 24 "history reloaded after restart"
 n=$(size)
 [ "$n" = 5 ] || fail "expected 5 foods after restart, got $n"
+expect_progress "Next milestone at 10 foods (5 to go)"
+
+echo "== sync command (own player) =="
+ctl chat "/foodlist sync" >/dev/null
+ctl wait 5 >/dev/null
+sync_reply=$(ctl messages 8 | jq -r '.chat[]' | grep -m1 -F 'Food list synced' || true)
+echo "sync reply: ${sync_reply:-<none>}"
+[ "$sync_reply" = "Food list synced" ] || fail "sync did not reply exactly 'Food list synced' (got '${sync_reply:-nothing}')"
+expect_health 24 "sync keeps the milestone bonus"
+n=$(size)
+[ "$n" = 5 ] || fail "expected 5 foods after sync, got $n"
+
+echo "== review fix: another player's history is operator-only =="
+# A LAN guest asks for the host's list: level 0 cannot read another player's history.
+PORT_NUMBER=$(ctl lan open 0 commands | jq -r '.port')
+[ "$PORT_NUMBER" != "null" ] || fail "the host did not open its world to LAN"
+echo "  LAN port $PORT_NUMBER"
+rm -f "$GSOCK"
+HORIZON_HOME=$SCRATCH/guest "$CTL" --socket "$GSOCK" launch \
+    --game "$GAME" --headless --resources "$RES" --no-pause >/dev/null
+sleep 3
+connect_reply=$("$CTL" --socket "$GSOCK" connect "127.0.0.1:$PORT_NUMBER" Guest 2>&1 || true)
+echo "  guest connect: $connect_reply"
+gctl() { "$CTL" --socket "$GSOCK" "$@"; }
+guest_state=""
+for _ in $(seq 1 90); do
+    guest_state=$(gctl state)
+    [ "$(jq -r '.server.players // empty | length' <<<"$guest_state")" != "" ] && break
+    sleep 2
+done
+echo "  guest screen=$(jq -r '.screen // "?"' <<<"$guest_state")"
+[ -n "$HOST_NAME" ] || fail "the host's launch did not report its player name"
+gctl chat "/foodlist size $HOST_NAME" >/dev/null
+sleep 2
+guest_reply=$(gctl messages 12 | jq -r '.chat[]' | grep -m1 -E "You may only check your own food list\.|unique foods eaten" || true)
+echo "  guest asked for $HOST_NAME's list: ${guest_reply:-<no reply>}"
+case "$guest_reply" in
+    "You may only check your own food list.") ;;
+    *) fail "a guest read another player's history (or got an inexact refusal): $guest_reply" ;;
+esac
+gctl quit >/dev/null 2>&1 || true
+sleep 1
 
 ctl quit >/dev/null 2>&1 || true
 trap - EXIT
 rm -rf "$SCRATCH"
-echo "PASS: 4 foods stayed 20, 5 reached 24, a re-eat and a sixth stayed 24, a potion was ignored, clear returned to 20, and 24 survived a restart"
+echo "PASS: 4 foods stayed 20, 5 reached 24, a re-eat and a sixth stayed 24, a potion was ignored, clear returned to 20, 24 survived a restart, sync replied exactly, milestone progress parsed at every size, and a guest got the exact other-player refusal"
 echo "EXIT:0"

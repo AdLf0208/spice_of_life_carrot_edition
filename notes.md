@@ -6,6 +6,8 @@
 > (`impl mod_api::Hooks`) at Horizon **`0b14f8acfd97fa2c750e42795249dcc981178ca4`** /
 > horizon-mixins **`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`**, mod API `0.2`. Read
 > **`## Migration to the SDK format`** at the end of this file first: it is the current state.
+> **Recut 2026-12-14:** the package is now 0.2.2 at Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`
+> (see `## Recut to 7ec3f5b` at the end); the 0b14f8a pin below is the frozen history it crossed.
 > Everything above it is the history of the retired bundle (pins `c9d474d`/`83ad384f`/`1d63e0a5`,
 > `.hnmod`, `mixins/`, the staging ladder) and is kept as the record, not as instructions —
 > `tools/horizon.py`, `compatibility.json`, `mixins/<id>/` and the `.hnmod` no longer exist here.
@@ -452,3 +454,164 @@ The package's own `uses.json` (210 entries) names the nine hooks the port implem
 > attribute map, and the history/config files go through the host's own save/config services
 > (`<save>/horizon-mod-data/solcarrot/foods.tsv`, `config/solcarrot.conf`). `runtime.rs` and
 > its 17 tests are unchanged, byte for byte; 3 glue tests are added. Version 0.2.0.
+
+## Review fixes (2026-11-18, PR #1182)
+
+The reviewer found `/foodlist size <target>` accepted another player: it used that player's UUID
+and returned their unique-food count and milestone progress without a self or operator check.
+
+- **Fix.** `may_query_other` allows the sender's own UUID, or a non-player source (console,
+  command block, function); one player asking about another is refused with
+  `You may only check your own food list.` `sync` and `clear` already acted only on the sender.
+- **Test.** `another_players_history_is_not_a_players_to_read` (no command level reads another
+  player's history; the console does).
+- **In-game.** A LAN guest asks for the host's list and is refused; the host's own reads and the
+  rest of the scenario pass. Evidence: `../_shared/evidence/solcarrot-e2e/e2e-launcher.log`
+  (`PASS` + `EXIT:0`) and `e2e-launcher-control.log` (`EXIT:1`); checker green.
+- **Package.** `solcarrot.hmod`, **0.2.1**, 33,424 B, sha256
+  `96c605904a0b40bad0b4b5f9a1b7384512a6ac85cce315d4f5732ecd90ca7ab6`; two builds byte-identical,
+  `check` and `fits --build 0b14f8a` exit 0.
+
+Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port, rust-review
+
+## Recut to 7ec3f5b (2026-12-14)
+
+The frozen 0.2.1 package (33,424 B, sha256 `96c605904a0b40bad0b4b5f9a1b7384512a6ac85cce315d4f5732ecd90ca7ab6`,
+at retired pin `0b14f8acfd97fa2c750e42795249dcc981178ca4`) was re-cut to Horizon
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + horizon-mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`,
+launcher 0.2.109, as version **0.2.2**. Registry main entry verified first (GitLab raw
+`mods/solcarrot.toml`: sole version 0.2.1 with the frozen sha256 above, owners AdLf0208), so
+0.2.2 was unused and this is an Update, not a first publication. No publishing in this slice.
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+### Repin audit (logged first, before the manifest flip)
+
+Full log: `../_shared/evidence/solcarrot-recut7ec3f5b/audit.log` (copy in `repin-7ec3f5b/audit.log`).
+Manifest sha256 before `1cd177e13ecaa1e207222da16328aa716a0c248962e90f57506e7f7f7c5fa08f`,
+after `82fea202cc499cf02072f631c17fc3db7dc9e77defdb6206d56e654306c23c4b`.
+
+Per-surface verdicts, recursive id+hash comparison of the frozen package `uses.json`
+(222 entries, made_for 0b14f8a) against the 7ec3f5b `surface.json`:
+
+| surface section | entries used | verdict |
+|---|---:|---|
+| capability | 1 | present, hash identical |
+| handle | 52 | present, hash identical |
+| hook | 19 | present, hash identical |
+| macro | 1 | present, hash identical |
+| method | 25 | present, hash identical |
+| part | 2 | present, hash identical |
+| trait | 15 | present, hash identical |
+| type | 107 | present, hash identical |
+
+Total: **222/222 present with identical hashes, 0 missing, 0 changed.** The two pin steps
+separately: 0b14f8a to 11cd443 was strictly additive (0 removals, 0 changed signatures,
+ARCHITECTURE section 5); 11cd443 to 7ec3f5b was name-additive with zero removals whose only
+new breaking subset (`entity_inside` both-sides, `living_breathe` gains air pair,
+`server_list_ping` gains address, `Block.scaffolding_collision`, `GeneralEntityCategory`
+variants, `SceneBlock.light`, `SpecialModelPart.item_transform`) is used **nowhere** in this
+port (checked against `uses.json`). The sdk.json breaking list intersects used ids only at
+`trait:Host`, `trait:ServerHost`, `trait:ClientHost` and `type:Command`, all cumulative
+since f1bb66f and already present at 11cd443 (member additions, `Command.denied` field);
+no used member signature changed (hashes identical), and this port's exhaustive matches are
+`HostSide` (variants unchanged) and `CommandSource` (has a wildcard arm). New package
+`uses.json` has 224 entries, made_for 7ec3f5b.
+
+### Adaptations (recorded deviations; no behaviour change, no scope growth)
+
+Product code: **none.** `src/runtime.rs`, `src/lib.rs`, `src/config.rs` and `src/store.rs`
+are unchanged (runtime byte-identical, verified by verify-sdk-package: `526cbcc29138`).
+The only product edits are the manifest pin flip (`horizon` 0b14f8a to 7ec3f5b, mixins
+unchanged) and the version bump 0.2.1 to 0.2.2 in `horizon-mod.toml` and `Cargo.toml`.
+
+Harness-only deviations in `tools/e2e.sh` (not packed in the package):
+
+1. Launcher legs added: `CONTROL=1` runs the same Nightly via `CONTROL_GAME` with no
+   package; `SELFTEST=1` inverts the fifth-food health expectation; `CONTROL=1 SELFTEST=1`
+   inverts the no-package refusal expectation. Own-player `sync` is now exercised (exact
+   reply `Food list synced`), milestone progress lines are parsed exactly at counts
+   0/4/5/6/clear/restart, and the LAN-guest refusal is asserted as the exact sentence
+   `You may only check your own food list.`
+2. `CONFIG_DIR` default corrected to the measured launcher-game config root
+   (`$XDG_CONFIG_HOME/solcarrot.conf`, config probe log). The first MODE=control attempt
+   wrote `hearts_per_milestone = 0` to the retired bundle path and rightly failed
+   (24 not 20); that attempt log is kept.
+3. The no-package refusal assertion was tightened after its first attempt matched the
+   echoed command line: it now requires vanilla exact line
+   `Unknown or incomplete command. See below for error` (control probe log).
+4. Launcher build route at this pin: released launcher 0.2.109 refuses the SDK `calls`
+   asset (exit 10, forwarded attempt logged), and the remote has no 7ec3f5b Nightly or
+   exported game (forwarded e2e logged). The game was therefore built with `horizon-launcher`
+   compiled from the 7ec3f5b pin checkout (forwarded build failed at link on the remote,
+   missing xkbcommon; scoped-local build then succeeded), giving
+   `native-7ec3f5b-20b21268672d` whose record names solcarrot 0.2.2 on 7ec3f5b with
+   left_out empty. Export replicated launcher-game.sh export_version exactly. This is
+   upstream version skew (pin checkout knows Kind::Calls, released launcher does not),
+   not a port change; the package bytes are the normal cargo horizon-mod build.
+
+### Ladder (forwarded first per step, BUILD_LOCAL unset for compile steps)
+
+Queue state at slice start and at each scoped-local step: local slots 5/5 running with a
+non-trivial waiting list (17 at first check), so unit/clippy/fmt/build/check/fits all ran
+forwarded on the remote (bare `cargo horizon-mod` via PATH). Scoped-local used only for:
+the pin-launcher build (fresh forwarded link failure of that exact step), the launcher
+native-build (forwarded attempts logged exit 127/7 then released-launcher exit 10), and
+the e2e legs (fresh forwarded e2e failure logged; launcher legs stay local by design).
+
+| check | result | log |
+|---|---|---|
+| unit (forwarded) | 21 passed (17 runtime + 4 glue), TEST_EXIT:0 | sdk-test.log |
+| clippy (forwarded) | 0 warnings, CLIPPY_EXIT:0 | sdk-clippy.log |
+| fmt (forwarded) | clean, FMT_EXIT:0 | sdk-fmt.log |
+| build x2 (forwarded) | byte-identical, BUILD_EXIT:0 both | sdk-build1.log, sdk-build2.log |
+| check (forwarded) | 0.2.2 native-1/7ec3f5b/e59da909, CHECK_EXIT:0 | sdk-check.log |
+| fits (forwarded) | 7ec3f5b made for, FITS_EXIT:0 | sdk-fits.log |
+| verify-sdk-package | 1/1 verified, exit 0 | verify-sdk-package.log |
+
+Package: `solcarrot.hmod` **0.2.2, 33,471 B, sha256 b042ffc970ab5442822ea013fad3cdda10fbb6c5b971311851c2ed249ed607ec**,
+10 entries (was 33,424 B, 96c60590… at 0.2.1).
+
+### Coverage rows (behaviour unchanged, re-proven on the new bytes)
+
+| family | verdict |
+|---|---|
+| food history recording (released-early use not counted, potion not food) | tested (default leg) |
+| milestones and max-health bonus (20 to 24 at five foods, re-eat/sixth unchanged) | tested (default leg) |
+| milestone progress text at counts 0/4/5/6, after clear and after restart | tested (parsed exact lines) |
+| `/foodlist size` own player | tested (parsed counts 0/4/5/6) |
+| `/foodlist sync` own player | tested (exact reply, health and count kept) |
+| `/foodlist clear` own player | tested (count 0, health 20) |
+| restart persistence (`foods.tsv`, 24 and count 5 after relaunch) | tested (default leg) |
+| other-player read refusal (LAN guest) | tested (exact sentence) |
+| config differential `hearts_per_milestone = 0` | tested (MODE=control PASS) |
+| no-package control | tested (exact vanilla unknown-command refusal; five foods keep 20) |
+| SELFTEST inversions | tested (FAIL + EXIT:1 on both games) |
+| food book item/GUI, client sync packet, sounds/particles, attachment store | not ported (unchanged gaps from slice 1) |
+
+In-game legs (evidence/solcarrot/repin-7ec3f5b/): e2e-default.log PASS + EXIT:0;
+e2e-control-config.log CONTROL PASS + EXIT:0; e2e-control-nopackage.log CONTROL PASS +
+EXIT:0 with exact refusal line printed; e2e-selftest.log FAIL + EXIT:1;
+e2e-control-selftest.log FAIL + EXIT:1. No screenshot is claimed: the scenario is
+headless with no rendered output, so no visual check was made.
+
+### Changelog for the resubmission
+
+Recut from retired pin 0b14f8a to 7ec3f5b (mixins unchanged) as version 0.2.2. No behaviour
+change: runtime and glue are byte-identical, the repin audit found every used surface
+present with identical hashes across both retired pins, and the full food-list scenario was
+re-proven in game on the new bytes including the exact other-player refusal, the sync reply,
+parsed milestone progress, the config-off differential and the no-package control.
+
+## Next slice
+
+Config reload from the SDK migration gap list (gap 3: the config is read once at
+`server_about_to_start`; `add_server_reload_listeners` could pick up edits without a
+restart). Gate first on the reload-listener surface at the then-current pin (log the grep;
+absent means blocked with the symbol). If present: edit `hearts_per_milestone` in
+`solcarrot.conf` in a running game, fire the reload, and assert through `ctl chat` that
+`/foodlist size` progress and the next milestone health step follow the new value with no
+relaunch (five foods at hearts 2 reach 24 before, stay 24 with the modifier recomputed
+after setting hearts_per_milestone to 0 and reloading, then return), with SELFTEST=1
+inverting the post-reload expectation to FAIL + EXIT:1. Fits the logic tier (same hooks and
+config service, no new content).
