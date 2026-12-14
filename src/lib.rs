@@ -6,9 +6,10 @@
 //!
 //! The pure rules live in [`runtime`] and are unit-tested by `cargo test`; this file is the
 //! glue only — the one `impl Hooks`, the per-player state, the max-health write and the three
-//! `/foodlist` usages. Nine moments:
+//! `/foodlist` usages. Ten moments:
 //!
 //! - `server_about_to_start`: read `config/solcarrot.conf` (writing the defaults).
+//! - `add_server_reload_listeners`: request a config re-read after a server data reload.
 //! - `server_started`: load the world's history file.
 //! - `world_lifecycle`/`server_stopping`: flush it when the world or server closes.
 //! - `living_entity_use_item_finish`: record a food when its use ran its time.
@@ -24,14 +25,19 @@ pub mod runtime;
 pub mod store;
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use mod_api::{
-    self, AttributeModifier, AttributeOperation, Command, CommandArgumentValue, CommandSource,
-    Flow, GameMode, Hooks, Host, HostSide, Identifier, ItemStack, LivingEntityUseItemFinishEvent,
-    ModifierLifetime, PlayerDiedEvent, PlayerRef, PlayerTickPostEvent, RegisterCommandsEvent,
-    RunModCommandEvent, ServerAboutToStartEvent, ServerHost, ServerStartedEvent,
-    ServerStoppingEvent, Text, WorldLifecycleEvent, WorldPhase,
+    self, AddServerReloadListenersEvent, AttributeModifier, AttributeOperation, Command,
+    CommandArgumentValue, CommandSource, FileToIdConverter, Flow, GameMode, Hooks, Host, HostSide,
+    Identifier, ItemStack, LivingEntityUseItemFinishEvent, ModifierLifetime, PlayerDiedEvent,
+    PlayerRef, PlayerTickPostEvent, RegisterCommandsEvent, ReloadApply, ReloadResourceError,
+    RunModCommandEvent, ServerAboutToStartEvent, ServerHost, ServerReloadContext,
+    ServerReloadListener, ServerStartedEvent, ServerStoppingEvent, Text, WorldLifecycleEvent,
+    WorldPhase,
 };
 
 use crate::runtime::{
@@ -70,6 +76,41 @@ static CORE: Mutex<Option<Core>> = Mutex::new(None);
 
 fn core() -> std::sync::MutexGuard<'static, Option<Core>> {
     CORE.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// A server data reload completed its apply phase and the config file must be
+/// re-read on the next player tick (the first moment a server host with the
+/// config service is in hand; the reload listener's own phases only ever see
+/// the datapack view, never the config folder).
+static CONFIG_RELOAD_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Mark that the next server tick must re-read `config/solcarrot.conf`.
+fn request_config_reload() {
+    CONFIG_RELOAD_PENDING.store(true, Ordering::SeqCst);
+}
+
+/// Take the pending reload request, if any: exactly one tick re-reads the file.
+fn consume_config_reload_request() -> bool {
+    CONFIG_RELOAD_PENDING.swap(false, Ordering::SeqCst)
+}
+
+/// The listener's registered name.
+fn config_reload_listener_id() -> Option<Identifier> {
+    Identifier::parse("solcarrot:config_reload").ok()
+}
+
+/// The reload listener: its prepare phase reads no datapack files (the preset
+/// is the config file, which the pack view cannot see), and its apply phase
+/// only records the request the tick hook consumes.
+struct ConfigReloadListener;
+
+impl ServerReloadListener for ConfigReloadListener {
+    fn prepare(
+        &self,
+        _context: &ServerReloadContext,
+    ) -> Result<Box<dyn ReloadApply>, ReloadResourceError> {
+        Ok(<dyn ReloadApply>::new(request_config_reload))
+    }
 }
 
 #[derive(Default)]
@@ -151,6 +192,10 @@ impl Hooks for Mod {
         let HostSide::Server(host) = host else {
             return;
         };
+        if consume_config_reload_request() {
+            let fresh = config::load(&*host);
+            core().get_or_insert_with(Core::default).config = fresh;
+        }
         let config = config_snapshot().unwrap_or_default();
         apply_health(host, event.player, &config);
     }
@@ -168,6 +213,25 @@ impl Hooks for Mod {
             state.history.clear();
         }
         save(&*host, core);
+    }
+
+    /// Register the config reload listener: every server data load (world
+    /// open, `/reload`, datapack changes) re-reads `config/solcarrot.conf` on
+    /// the next tick, so an edited file applies without a restart.
+    fn add_server_reload_listeners(
+        &self,
+        _host: &dyn Host,
+        event: &mut AddServerReloadListenersEvent<'_>,
+    ) {
+        let Some(id) = config_reload_listener_id() else {
+            return;
+        };
+        let Ok(converter) = FileToIdConverter::json("solcarrot") else {
+            return;
+        };
+        let _ = event
+            .listeners
+            .add_listener(id, converter, Arc::new(ConfigReloadListener));
     }
 
     /// Declare `/foodlist size|sync|clear [target]` (`FoodListCommand.java:49-55`).
@@ -494,6 +558,27 @@ mod tests {
     fn an_argument_that_is_not_a_player_is_refused() {
         let argument = CommandArgumentValue::String("Alex".to_owned());
         assert_eq!(requested(&words("foodlist size"), Some(&argument)), None);
+    }
+
+    #[test]
+    fn a_reload_request_is_consumed_exactly_once() {
+        request_config_reload();
+        assert!(
+            consume_config_reload_request(),
+            "the first tick after a reload applies the new config"
+        );
+        assert!(
+            !consume_config_reload_request(),
+            "later ticks do not re-read the config file"
+        );
+    }
+
+    #[test]
+    fn the_reload_listener_has_a_namespaced_id() {
+        assert_eq!(
+            config_reload_listener_id().map(|id| id.to_string()),
+            Some("solcarrot:config_reload".to_owned())
+        );
     }
 
     #[test]

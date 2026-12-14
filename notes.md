@@ -603,15 +603,114 @@ present with identical hashes across both retired pins, and the full food-list s
 re-proven in game on the new bytes including the exact other-player refusal, the sync reply,
 parsed milestone progress, the config-off differential and the no-package control.
 
+## Config reload — gap 3 closed (2026-12-14, version 0.2.3)
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+**Gate (logged first):** `Hooks::add_server_reload_listeners` is present at pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (surface hook 69dfd5d2, method 48c52fe4;
+`evidence/solcarrot-configreload/gate.log`). Registration runs on world open, `/reload`
+and datapack changes. The listener phases only see the datapack view and cannot read
+the config folder, so the design is: the listener apply sets a static request flag,
+`player_tick_post` consumes it exactly once, re-reads through the existing config
+service (`src/config.rs`, host config files, measured live path
+`$XDG_CONFIG_HOME/solcarrot.conf`), swaps the active settings, and the existing tick
+health reapply publishes the new bonus. Running-game trigger feasibility was measured
+in `evidence/solcarrot-configreload/reload-probe.log`: player-chat `/reload` is
+acknowledged and the console route replies synchronously with `Reloading!`; the
+first in-game attempt on the chat route died at the reload step
+(`e2e-reload-attempt1-chat-route.log`, EXIT:1, kept) and the console route is what the
+harness now uses. No blocked symbol.
+
+**Implementation:** `ConfigReloadListener` in `src/lib.rs` — prepare returns a
+`ReloadApply` that only records the request; `add_server_reload_listeners` registers
+`solcarrot:config_reload` with a json converter for the `solcarrot` directory;
+`player_tick_post` consumes the flag and calls `config::load` before its health
+reapply. Two new glue tests (request consumed exactly once; namespaced listener id),
+21 baseline tests to 23. Version 0.2.2 to 0.2.3 in both manifests (0.2.3 was unused;
+the published head is 0.2.2). `runtime.rs` is byte-unchanged. Respawn-time edits were
+doc-only: the stale "a later edit needs a restart" comment in `src/config.rs` and the
+hook list in `src/lib.rs`, after which the package and game were rebuilt.
+
+**Adopted vs redone:** adopted from the predecessor agents — the gate log, TDD
+red/green logs, the reload probe, the 19:12 RELOAD pass on the predecessor bytes
+(`e2e-reload.log`, 34820 B, sha256 ddfa530f…) and its kept failed first attempt.
+Redone on the final bytes (34872 B) — the full forwarded ladder, the launcher game
+build (forwarded attempt exit 7, then the pin-built launcher override,
+`native-7ec3f5b-a3e093220578`), and all four in-game legs below in one combined lease.
+A fresh forwarded e2e attempt failed first on the remote (no 7ec3f5b Nightly or
+exported game there, EXIT:1, `e2e-forwarded-attempt2.txt`), which is what justified
+the scoped-local proof legs.
+
+**In-game proof (same running game, new bytes):** five foods reach max health 24
+(attribute parsed), `/foodlist size` asserts 5 and the progress line
+`Next milestone at 10 foods (5 to go)`; edit `hearts_per_milestone = 0` on disk in
+`solcarrot.conf`; console reload replies `Reloading!`; settled attribute read is 20
+and size/progress are unchanged at 5 — with no relaunch (one launch, one host player,
+the whole sequence inside `launch()`…reload…restore…reload…quit). Restoring
+`hearts_per_milestone = 2` and reloading again returns max health to 24. Exact lines:
+
+```
+max health 24 (reload leg: five foods give the milestone bonus)
+reload reply: {"chat":["Reloading!"],"ok":true}
+post-reload settled=1 last attribute read: 20
+max health 20 (reload leg: hearts_per_milestone=0 applied without relaunch)
+milestone progress: Next milestone at 10 foods (5 to go)
+max health 24 (reload leg: restored hearts_per_milestone=2 reapplies the bonus)
+PASS: config reload in the same running game moved max health 24 -> 20 -> 24 with no relaunch
+```
+
+SELFTEST leg (same harness, inverted post-reload expectation):
+
+```
+FAIL: SELFTEST reload: inverted post-reload expectation (must fail): expected max health 24, got 20
+EXIT:1
+```
+
+Default and control legs green in the same combined lease: default PASS + EXIT:0
+(full scenario incl. sync reply `Food list synced`, restart persistence, exact guest
+refusal) and MODE=control CONTROL PASS + EXIT:0 (five foods stay 20 with
+`hearts_per_milestone = 0` written before launch). Logs:
+`e2e-configreload-reload.log`, `e2e-reload-selftest.log`,
+`e2e-configreload-default.log`, `e2e-configreload-control.log` in
+`evidence/solcarrot/repin-7ec3f5b/`; combined console in
+`evidence/solcarrot-configreload/legs-console.log`. No screenshot is claimed: the
+scenario is headless with no rendered output, so no visual check was made.
+
+**Ladder (forwarded first, BUILD_LOCAL unset; local slots were saturated at the
+first respawn check):** unit 23 passed; clippy 0 warnings; fmt clean; build ×2
+byte-identical; `cargo horizon-mod check` 0.2.3 native-1/7ec3f5b/e59da909 EXIT 0;
+`fits --build 7ec3f5b46c…` made-for EXIT 0 (the `--build nightly` form fails with
+FITS_EXIT:2 because that nightly name has no SDK entry; the full pin id is the
+working form). Package: `solcarrot.hmod` **0.2.3, 34872 B, sha256
+3fba5c6ca9c2212632f1958957925cec466fbfab0bab16760759516f7f36aa78**, 10 entries.
+
+| family | verdict |
+|---|---|
+| config reload of `hearts_per_milestone` in a running game (24 to 20 to 24, size/progress kept) | tested (reload leg + SELFTEST inversion) |
+| food history, milestones, size/sync/clear, restart persistence, guest refusal | tested (default leg, new bytes) |
+| config differential `hearts_per_milestone = 0` from launch | tested (MODE=control leg, new bytes) |
+| editing other keys (`milestones`, `base_hearts`, filters) across a reload | not ported as a separate leg (same re-read swaps the whole config; filter/reset behaviour in game is the next slice) |
+| food book item/GUI, client sync packet, sounds/particles, attachment store | not ported (unchanged gaps from slice 1) |
+
+**Changelog for 0.2.3:** Config edits now apply without a restart. A server reload
+listener registered through add_server_reload_listeners requests a config re-read on
+the next player tick, reusing the existing config service, so changing
+hearts_per_milestone in solcarrot.conf and reloading a running game recomputes the
+max-health bonus immediately (five foods drop from 24 to 20 max health when the
+value is set to 0, and return to 24 when it is restored). Two new unit tests pin the
+once-only consumption and the listener id; the pure runtime is unchanged.
+
 ## Next slice
 
-Config reload from the SDK migration gap list (gap 3: the config is read once at
-`server_about_to_start`; `add_server_reload_listeners` could pick up edits without a
-restart). Gate first on the reload-listener surface at the then-current pin (log the grep;
-absent means blocked with the symbol). If present: edit `hearts_per_milestone` in
-`solcarrot.conf` in a running game, fire the reload, and assert through `ctl chat` that
-`/foodlist size` progress and the next milestone health step follow the new value with no
-relaunch (five foods at hearts 2 reach 24 before, stay 24 with the modifier recomputed
-after setting hearts_per_milestone to 0 and reloading, then return), with SELFTEST=1
-inverting the post-reload expectation to FAIL + EXIT:1. Fits the logic tier (same hooks and
-config service, no new content).
+In-game proof of the filter and reset families, which are unit-tested but never
+asserted in a running game (gap list carried since the recut coverage table:
+blacklist, whitelist, `minimum_food_value`, `limit_progression_to_survival` and
+`reset_on_death` stay covered by runtime tests only). Gate first on the same config
+service and reload route now proven: write a config that blacklists one food (and a
+second config for the whitelist floor), launch, eat the blacklisted food and a
+control food, and assert through `ctl chat "/foodlist size"` that the counted total
+stays 0 while the remembered history still records the food, then reload with
+`reset_on_death = true`, die, and assert size 0 and max health exactly 20 with
+SELFTEST=1 inverting the death expectation to FAIL + EXIT:1. Fits the logic tier
+(same config file, same hooks, no new content).

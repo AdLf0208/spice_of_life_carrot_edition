@@ -2,8 +2,9 @@
 //!
 //! Upstream keeps its settings in a NeoForge `ModConfigSpec`; the port reads a plain
 //! `key = value` file (the format [`crate::runtime`] documents) from the game's own `config/`
-//! folder, writing the defaults when it is absent. The file is read once, before the worlds
-//! open; a later edit needs a restart, as upstream's server config did.
+//! folder, writing the defaults when it is absent. The file is read before the worlds
+//! open and again after a server data reload (the reload listener in `lib.rs` requests
+//! it), so an edited file applies without a restart.
 
 use mod_api::{ConfigFileError, ConfigPath, Host};
 

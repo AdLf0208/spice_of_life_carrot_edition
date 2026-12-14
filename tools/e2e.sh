@@ -17,6 +17,11 @@
 # EXIT:0 only if `/foodlist size` is refused and five foods leave max health 20;
 # SELFTEST=1 inverts the fifth-food health expectation (FAIL EXIT:1);
 # CONTROL=1 SELFTEST=1 inverts the refusal expectation (FAIL EXIT:1).
+# RELOAD=1: same running game — five foods reach 24, edit hearts_per_milestone=0 in
+# $CONFIG_DIR/solcarrot.conf on disk, issue console reload (ctl command "reload",
+# measured synchronous Reloading! reply; async completion awaited by settled reads), assert max health 20
+# (size/progress unchanged) with NO relaunch, then restore =2, reload, assert 24.
+# RELOAD=1 SELFTEST=1 inverts the post-reload expectation (FAIL EXIT:1, naming observed).
 #
 # Two paths moved with the SDK and are the only edits since the last run:
 #   - the history file is `<save>/horizon-mod-data/solcarrot/foods.tsv` (the host's own
@@ -51,6 +56,7 @@ GSOCK=${GSOCK:-/tmp/opencode/solcarrot-e2e-guest.sock}
 MODE=${MODE:-default}
 SELFTEST=${SELFTEST:-0}
 CONTROL=${CONTROL:-0}
+RELOAD=${RELOAD:-0}
 CONTROL_GAME=${CONTROL_GAME:-}
 WORLD=SolCarrotE2E
 # The world's mod data folder, where the SDK's file service keeps the history.
@@ -198,6 +204,65 @@ if [ "$CONTROL" = 1 ]; then
         exit 1
     fi
     echo "CONTROL PASS: no package refused /foodlist size and five foods left max health 20"
+    echo "EXIT:0"
+    exit 0
+fi
+
+if [ "$RELOAD" = 1 ]; then
+    echo "== config reload: five foods reach the first milestone =="
+    for food in minecraft:apple minecraft:bread minecraft:carrot minecraft:baked_potato minecraft:cooked_beef; do
+        eat "$food"
+    done
+    expect_health 24 "reload leg: five foods give the milestone bonus"
+    n=$(size)
+    [ "$n" = 5 ] || fail "reload leg: expected 5 unique foods, got $n"
+    expect_progress "Next milestone at 10 foods (5 to go)"
+    echo "== edit hearts_per_milestone=0 on disk and /reload (no relaunch) =="
+    [ -s "$CONFIG_DIR/solcarrot.conf" ] || fail "reload leg: no config at $CONFIG_DIR/solcarrot.conf"
+    echo "config before edit:"; cat "$CONFIG_DIR/solcarrot.conf"
+    sed -i 's/^hearts_per_milestone = .*/hearts_per_milestone = 0/' "$CONFIG_DIR/solcarrot.conf"
+    grep -q '^hearts_per_milestone = 0$' "$CONFIG_DIR/solcarrot.conf" || fail "reload leg: edit did not land in $CONFIG_DIR/solcarrot.conf"
+    echo "config after edit:"; cat "$CONFIG_DIR/solcarrot.conf"
+    # Console reload replies synchronously (probe: {"chat":["Reloading!"]}); the
+    # player-chat route's reply arrives delayed. Reload itself is asynchronous:
+    # wait until the attribute read settles (same value twice), then assert exact.
+    reload_reply=$(ctl command "reload")
+    echo "reload reply: $reload_reply"
+    echo "$reload_reply" | grep -q 'Reloading!' || fail "reload leg: console reload did not reply Reloading!"
+    prev=""; settled=0
+    for _ in $(seq 1 60); do
+        ctl wait 10 >/dev/null 2>&1 || true
+        got=$(max_health 2>/dev/null || true)
+        if [ -n "$got" ] && [ "$got" = "$prev" ]; then settled=1; break; fi
+        prev=$got
+    done
+    echo "post-reload settled=$settled last attribute read: ${prev:-nothing}"
+    if [ "$SELFTEST" = 1 ]; then
+        expect_health 24 "SELFTEST reload: inverted post-reload expectation (must fail)"
+    else
+        expect_health 20 "reload leg: hearts_per_milestone=0 applied without relaunch"
+    fi
+    n=$(size)
+    [ "$n" = 5 ] || fail "reload leg: history changed across reload (size $n)"
+    expect_progress "Next milestone at 10 foods (5 to go)"
+    echo "== restore hearts_per_milestone=2 and reload again =="
+    sed -i 's/^hearts_per_milestone = .*/hearts_per_milestone = 2/' "$CONFIG_DIR/solcarrot.conf"
+    reload_reply=$(ctl command "reload")
+    echo "reload reply: $reload_reply"
+    echo "$reload_reply" | grep -q 'Reloading!' || fail "reload leg: second console reload did not reply Reloading!"
+    prev=""; settled=0
+    for _ in $(seq 1 60); do
+        ctl wait 10 >/dev/null 2>&1 || true
+        got=$(max_health 2>/dev/null || true)
+        if [ -n "$got" ] && [ "$got" = "$prev" ]; then settled=1; break; fi
+        prev=$got
+    done
+    echo "post-restore settled=$settled last attribute read: ${prev:-nothing}"
+    expect_health 24 "reload leg: restored hearts_per_milestone=2 reapplies the bonus"
+    ctl quit >/dev/null 2>&1 || true
+    trap - EXIT
+    rm -rf "$SCRATCH"
+    echo "PASS: config reload in the same running game moved max health 24 -> 20 -> 24 with no relaunch"
     echo "EXIT:0"
     exit 0
 fi
