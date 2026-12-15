@@ -1,0 +1,95 @@
+# CircleCI test probe for solcarrot (spice_of_life_carrot_edition).
+# Test branch only (test/circleci-solcarrot); never main, never publishes.
+# Executor: docker with the official CircleCI convenience image cimg/rust
+# pinned to Rust 1.99.1 (the campaign pin toolchain), per
+# https://circleci.com/developer/images/image/cimg/rust and the config
+# reference docker executor: https://circleci.com/docs/reference/configuration-reference/
+# Job proves: checkout + pinned toolchain + SDK api-source slice fetched
+# and sha256-verified from the manifest pin exactly as in the GitHub
+# Actions template ladder (ports/_shared/github-actions-pipeline.md),
+# then cargo fmt --check, cargo test, cargo clippy. No game/e2e leg.
+version: 2.1
+
+jobs:
+  ladder:
+    docker:
+      - image: cimg/rust:1.99.1
+    environment:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - checkout
+      - run:
+          name: Toolchain versions (pinned Rust 1.99.1 image)
+          command: |
+            mkdir -p logs
+            {
+              rustc --version
+              cargo --version
+              rustup component add clippy rustfmt || true
+              cargo clippy --version || true
+              cargo fmt --version || true
+              python3 --version || true
+            } 2>&1 | tee logs/toolchain.log
+      - restore_cache:
+          keys:
+            - solcarrot-sdk-{{ checksum "horizon-mod.toml" }}-v1
+            - solcarrot-sdk-
+      - run:
+          name: Pin facts + fetch/verify SDK api-source slice (GH template pattern)
+          command: |
+            set -eu
+            pin=$(python3 -c "import tomllib;print(tomllib.load(open('horizon-mod.toml','rb'))['native']['horizon'])")
+            echo "SDK_PIN=$pin"
+            echo "$pin" > logs/sdk-pin.txt
+            if [ ! -f .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml ]; then
+              base="https://dl.playhorizon.dev/sdk-$pin"
+              mkdir -p .sdk-cache .horizon/sdk/api
+              curl -fsSLO "$base/sdk.json"
+              curl -fsSLO "$base/SHA256SUMS"
+              curl -fsSLO "$base/api-source.tar.xz"
+              mv sdk.json SHA256SUMS api-source.tar.xz .sdk-cache/
+              grep '  api-source.tar.xz$' .sdk-cache/SHA256SUMS | (cd .sdk-cache && sha256sum -c --quiet -)
+              echo "SDK api-source fetched + sha256-verified for pin $pin"
+            fi
+            mkdir -p .horizon/sdk/api
+            if [ ! -f .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml ]; then
+              tar -xJf .sdk-cache/api-source.tar.xz -C .horizon/sdk/api
+            fi
+            test -f .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
+            echo "SDK api-source materialised at .horizon/sdk/api"
+      - save_cache:
+          key: solcarrot-sdk-{{ checksum "horizon-mod.toml" }}-v1
+          paths:
+            - .sdk-cache
+      - run:
+          name: cargo fmt --check
+          command: |
+            set +e
+            cargo fmt --check 2>&1 | tee logs/fmt.log
+            code=${PIPESTATUS[0]}
+            echo "EXIT:$code" | tee -a logs/fmt.log
+            exit $code
+      - run:
+          name: cargo test
+          command: |
+            set +e
+            cargo test 2>&1 | tee logs/unit.log
+            code=${PIPESTATUS[0]}
+            echo "EXIT:$code" | tee -a logs/unit.log
+            exit $code
+      - run:
+          name: cargo clippy -D warnings
+          command: |
+            set +e
+            cargo clippy --all-targets -- -D warnings 2>&1 | tee logs/clippy.log
+            code=${PIPESTATUS[0]}
+            echo "EXIT:$code" | tee -a logs/clippy.log
+            exit $code
+      - store_artifacts:
+          path: logs
+          destination: logs
+
+workflows:
+  test-solcarrot:
+    jobs:
+      - ladder
