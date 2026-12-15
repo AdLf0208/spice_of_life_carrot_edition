@@ -250,7 +250,7 @@ jobs:
             set -a; . ./.e2e-env; set +a
             lrun() { env XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_CONFIG" HOME="$E2E_HOME" HORIZON_SDK_BASE="$HORIZON_SDK_BASE" "$LAUNCHER" "$@"; }
             set +e
-            timeout 1800 lrun prepare --version "$NIGHTLY_TAG" --minecraft "$PWD/.minecraft" --json > logs/prepare.log 2>&1
+            timeout 1800 env XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_CONFIG" HOME="$E2E_HOME" HORIZON_SDK_BASE="$HORIZON_SDK_BASE" "$LAUNCHER" prepare --version "$NIGHTLY_TAG" --minecraft "$PWD/.minecraft" --json > logs/prepare.log 2>&1
             code=$?
             set -e
             tail -n 20 logs/prepare.log
@@ -279,7 +279,7 @@ jobs:
             set -a; . ./.e2e-env; set +a
             lrun() { env XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_CONFIG" HOME="$E2E_HOME" HORIZON_SDK_BASE="$HORIZON_SDK_BASE" "$LAUNCHER" "$@"; }
             set +e
-            timeout 2400 lrun native-build "$PWD" --instance e2e --trust-native-code --json > logs/native-build.log 2>&1
+            timeout 2400 env XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_CONFIG" HOME="$E2E_HOME" HORIZON_SDK_BASE="$HORIZON_SDK_BASE" "$LAUNCHER" native-build "$PWD" --instance e2e --trust-native-code --json > logs/native-build.log 2>&1
             code=$?
             tail -n 30 logs/native-build.log
             echo "EXIT:$code" | tee -a logs/native-build.log
