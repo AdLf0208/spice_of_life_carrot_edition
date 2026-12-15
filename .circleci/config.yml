@@ -108,7 +108,7 @@ jobs:
   e2e:
     machine:
       image: ubuntu-2404:current
-    resource_class: large
+    resource_class: xlarge
     environment:
       CARGO_INCREMENTAL: "0"
     steps:
