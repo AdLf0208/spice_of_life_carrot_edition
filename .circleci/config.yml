@@ -12,7 +12,9 @@
 # executor ubuntu-2404:current large (gen1: 4 vCPU / 15 GB / 150 GB
 # disk per configuration reference); xlarge machine is refused by
 # the plan (resource-class-not-in-plan, pipeline 8 job 13). This
-# docker form (cimg/rust:1.99.1, large) is the executor A/B run.
+# docker form (cimg/rust:1.99.1, large) was executor A/B run in
+# pipeline 9/10 (10 green after export-copy fix). Cost slice: this
+# machine form is the A/B rerun with that export fix in place.
 # Both mirror the GH template
 # e2e job (ports/_shared/github-actions/template-pipeline.yml) on a VM
 # like the GH ubuntu-24.04 runner: apt lavapipe/Xvfb, sha-verified
@@ -109,8 +111,8 @@ jobs:
           destination: logs
 
   e2e:
-    docker:
-      - image: cimg/rust:1.99.1
+    machine:
+      image: ubuntu-2404:current
     resource_class: large
     environment:
       CARGO_INCREMENTAL: "0"
