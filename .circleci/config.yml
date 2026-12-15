@@ -8,9 +8,12 @@
 # and sha256-verified from the manifest pin exactly as in the GitHub
 # Actions template ladder (ports/_shared/github-actions-pipeline.md),
 # then cargo fmt --check, cargo test, cargo clippy.
-# e2e job (added 2026-12-15 assessment): machine executor
-# ubuntu-2404:current, resource_class large (gen1: 4 vCPU / 15 GB /
-# 150 GB disk per configuration reference), mirroring the GH template
+# e2e job (added 2026-12-15 assessment): first tried on machine
+# executor ubuntu-2404:current large (gen1: 4 vCPU / 15 GB / 150 GB
+# disk per configuration reference); xlarge machine is refused by
+# the plan (resource-class-not-in-plan, pipeline 8 job 13). This
+# docker form (cimg/rust:1.99.1, large) is the executor A/B run.
+# Both mirror the GH template
 # e2e job (ports/_shared/github-actions/template-pipeline.yml) on a VM
 # like the GH ubuntu-24.04 runner: apt lavapipe/Xvfb, sha-verified
 # released launcher 0.2.110, pin Nightly install, minimal-folder 26.3
@@ -106,9 +109,9 @@ jobs:
           destination: logs
 
   e2e:
-    machine:
-      image: ubuntu-2404:current
-    resource_class: xlarge
+    docker:
+      - image: cimg/rust:1.99.1
+    resource_class: large
     environment:
       CARGO_INCREMENTAL: "0"
     steps:
