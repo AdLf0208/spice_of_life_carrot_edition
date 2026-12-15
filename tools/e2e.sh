@@ -22,6 +22,15 @@
 # measured synchronous Reloading! reply; async completion awaited by settled reads), assert max health 20
 # (size/progress unchanged) with NO relaunch, then restore =2, reload, assert 24.
 # RELOAD=1 SELFTEST=1 inverts the post-reload expectation (FAIL EXIT:1, naming observed).
+# FILTERRESET=1: same running game — blacklist/whitelist/minimum_food_value/
+# limit_progression_to_survival proven by config edits + console reloads with exact
+# /foodlist size and history-file assertions per phase, then reset_on_death=true,
+# survival death and respawn assert size 0 and max health 20.
+# FILTERRESET=1 SELFTEST=1 inverts the post-death health expectation (FAIL EXIT:1).
+# FOODBOOK=1: five foods counted, give solcarrot:food_book, use it in the air and
+# assert the opened readout menu's slots + title match the /foodlist size values
+# exactly, then craft book+carrot at a table via tools/craft_check.py.
+# FOODBOOK=1 SELFTEST=1 inverts the counted total (FAIL EXIT:1, naming observed).
 #
 # Two paths moved with the SDK and are the only edits since the last run:
 #   - the history file is `<save>/horizon-mod-data/solcarrot/foods.tsv` (the host's own
@@ -57,6 +66,8 @@ MODE=${MODE:-default}
 SELFTEST=${SELFTEST:-0}
 CONTROL=${CONTROL:-0}
 RELOAD=${RELOAD:-0}
+FILTERRESET=${FILTERRESET:-0}
+FOODBOOK=${FOODBOOK:-0}
 CONTROL_GAME=${CONTROL_GAME:-}
 WORLD=SolCarrotE2E
 # The world's mod data folder, where the SDK's file service keeps the history.
@@ -139,9 +150,13 @@ trap cleanup EXIT
 launch() {
     rm -f "$SOCK"
     cd "$SCRATCH"
-    local started
+    local started mode_flag=--headless
+    # The readout menu's `ctl screen` reply times out with no renderer (probe:
+    # book-probe.log, guard idle-killed attempt1); --offscreen renders without a
+    # window and the screen reply carries slots + title (book-probe-offscreen.log).
+    if [ "$FOODBOOK" = 1 ]; then mode_flag=--offscreen; fi
     started=$("$CTL" --socket "$SOCK" launch \
-        --game "$GAME" --world "$WORLD" --seed 20261103 --creative --headless --wait \
+        --game "$GAME" --world "$WORLD" --seed 20261103 --creative "$mode_flag" --wait \
         --resources "$RES")
     # `launch --wait` answers with the server-side state, the player's name included.
     HOST_NAME=$(jq -r '.server.name // empty' <<<"$started")
@@ -197,7 +212,8 @@ if [ "$CONTROL" = 1 ]; then
     expect_health 20 "control (no package): five foods leave max health 20"
     ctl quit >/dev/null 2>&1 || true
     trap - EXIT
-    rm -rf "$SCRATCH"
+    sleep 2
+    rm -rf "$SCRATCH" 2>/dev/null || true
     if [ "$SELFTEST" = 1 ]; then
         echo "FAIL: SELFTEST control reached the end without failing"
         echo "EXIT:1"
@@ -261,8 +277,196 @@ if [ "$RELOAD" = 1 ]; then
     expect_health 24 "reload leg: restored hearts_per_milestone=2 reapplies the bonus"
     ctl quit >/dev/null 2>&1 || true
     trap - EXIT
-    rm -rf "$SCRATCH"
+    sleep 2
+    rm -rf "$SCRATCH" 2>/dev/null || true
     echo "PASS: config reload in the same running game moved max health 24 -> 20 -> 24 with no relaunch"
+    echo "EXIT:0"
+    exit 0
+fi
+
+if [ "$FILTERRESET" = 1 ]; then
+    echo "== filter/reset families in one running game =="
+    store_file="$SCRATCH/saves/$WORLD/$STORE_DIR/foods.tsv"
+    conf="$CONFIG_DIR/solcarrot.conf"
+    [ -s "$conf" ] || fail "filterreset leg: no config at $conf"
+    hist_n() {
+        local n
+        n=$(grep -c "$(printf '\t')$1\$" "$store_file" 2>/dev/null || true)
+        echo "${n:-0}"
+    }
+    expect_hist() {
+        local got
+        got=$(hist_n "$1")
+        [ "$got" = "$2" ] || fail "history: expected $2 line(s) for $1, got $got"
+        echo "history $1 lines: $got"
+    }
+    set_key() {
+        sed -i "s/^$1 = .*/$1 = $2/" "$conf"
+        grep -q "^$1 = $2\$" "$conf" || fail "config edit did not land: $1 = $2"
+        echo "config set: $1 = $2"
+    }
+    reload_config() {
+        local reply prev="" settled=0 got i
+        reply=$(ctl command "reload")
+        echo "reload reply: $reply"
+        echo "$reply" | grep -q 'Reloading!' || fail "console reload did not reply Reloading!"
+        for i in $(seq 1 60); do
+            ctl wait 10 >/dev/null 2>&1 || true
+            got=$(max_health 2>/dev/null || true)
+            if [ -n "$got" ] && [ "$got" = "$prev" ]; then settled=1; break; fi
+            prev=$got
+        done
+        echo "post-reload settled=$settled last attribute read: ${prev:-nothing}"
+        ctl wait 10 >/dev/null 2>&1 || true
+    }
+    expect_size() {
+        local n
+        n=$(size)
+        [ "$n" = "$1" ] || fail "$2: expected size $1, got $n"
+        echo "size $n ($2)"
+    }
+
+    echo "== blacklist minecraft:apple via config edit + console reload =="
+    set_key blacklist minecraft:apple
+    reload_config
+    eat minecraft:apple
+    expect_size 0 "blacklist: apple recorded but not counted"
+    expect_progress "Next milestone at 5 foods (5 to go)"
+    expect_hist minecraft:apple 1
+    expect_health 20 "blacklist: below milestone anyway"
+    eat minecraft:bread
+    expect_size 1 "control bread counts while apple is blacklisted"
+    expect_hist minecraft:bread 1
+
+    echo "== whitelist=minecraft:carrot (blacklist cleared) =="
+    set_key blacklist ""
+    set_key whitelist minecraft:carrot
+    reload_config
+    expect_size 0 "whitelist carrot only: apple and bread no longer count"
+    eat minecraft:baked_potato
+    expect_size 0 "whitelist: baked_potato recorded but not counted"
+    expect_hist minecraft:baked_potato 1
+    eat minecraft:carrot
+    expect_size 1 "whitelist: carrot counts"
+
+    echo "== minimum_food_value=4 (whitelist cleared) =="
+    set_key whitelist ""
+    set_key minimum_food_value 4
+    reload_config
+    expect_size 3 "minimum 4: apple4 bread5 potato5 count, carrot3 does not"
+    expect_health 20 "minimum: 3 below milestone"
+    eat minecraft:beetroot
+    expect_size 3 "minimum: beetroot1 recorded but below the floor"
+    expect_hist minecraft:beetroot 1
+    eat minecraft:cooked_chicken
+    expect_size 4 "minimum: cooked_chicken6 counts"
+    expect_health 20 "minimum: 4 below milestone"
+
+    echo "== limit_progression_to_survival=true in creative =="
+    set_key minimum_food_value 1
+    set_key limit_progression_to_survival true
+    reload_config
+    expect_size 6 "limit on with defaults: all six recorded foods count"
+    expect_health 24 "six counted foods reach the first milestone"
+    eat minecraft:golden_carrot
+    expect_size 6 "limit: creative golden_carrot not counted"
+    expect_hist minecraft:golden_carrot 0
+    set_key limit_progression_to_survival false
+    reload_config
+    eat minecraft:golden_carrot
+    expect_size 7 "limit off: creative golden_carrot recorded and counted"
+    expect_hist minecraft:golden_carrot 1
+    expect_health 24 "seven counted foods keep the bonus"
+
+    echo "== reset_on_death=true, then die =="
+    set_key reset_on_death true
+    reload_config
+    expect_size 7 "reset_on_death armed, history intact before death"
+    expect_health 24 "bonus present before death"
+    gm_reply=$(ctl command "gamemode survival $HOST_NAME")
+    echo "gamemode reply: $gm_reply"
+    ctl wait 10 >/dev/null
+    dmg_reply=$(ctl command "damage $HOST_NAME 1000")
+    echo "damage reply: $dmg_reply"
+    ctl wait 15 >/dev/null
+    kill_reply=""
+    if ctl state | jq -e '(.player.health // 20) > 0' >/dev/null 2>&1; then
+        kill_reply=$(ctl command "kill $HOST_NAME")
+        echo "kill fallback reply: $kill_reply"
+        ctl wait 15 >/dev/null
+    fi
+    echo "state after death attempt: $(ctl state | jq -c '{screen: .screen, health: (.player.health // .server.health // null)}' 2>/dev/null || echo '<unparsed>')"
+    echo "events: $(ctl events --limit 12 2>/dev/null | head -c 900)"
+    resp_reply=$(ctl respawn 2>&1 || true)
+    echo "respawn reply: $resp_reply"
+    ctl wait 20 >/dev/null 2>&1 || true
+    ctl wait-ready 60 >/dev/null 2>&1 || true
+    n=$(size)
+    [ "$n" = 0 ] || fail "reset_on_death: expected size 0 after death, got $n"
+    echo "size 0 (reset_on_death: death cleared the history)"
+    expect_progress "Next milestone at 5 foods (5 to go)"
+    if [ "$SELFTEST" = 1 ]; then
+        expect_health 24 "SELFTEST reset: inverted post-death expectation (must fail)"
+    else
+        expect_health 20 "reset_on_death: bonus gone after death"
+    fi
+    ctl quit >/dev/null 2>&1 || true
+    trap - EXIT
+    sleep 2
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: blacklist, whitelist, minimum_food_value, limit_progression_to_survival and reset_on_death proven in one running game"
+    echo "EXIT:0"
+    exit 0
+fi
+
+if [ "$FOODBOOK" = 1 ]; then
+    echo "== food book: five counted foods, then the readout menu =="
+    for food in minecraft:apple minecraft:bread minecraft:carrot minecraft:baked_potato minecraft:cooked_beef; do
+        eat "$food"
+    done
+    expect_health 24 "foodbook leg: five foods give the milestone bonus"
+    n=$(size)
+    [ "$n" = 5 ] || fail "foodbook leg: expected size 5 before opening the book, got $n"
+    expect_progress "Next milestone at 10 foods (5 to go)"
+    ctl give solcarrot:food_book 1
+    ctl wait 5
+    fb=$(ctl inventory | jq -r '.counts["solcarrot:food_book"] // 0')
+    [ "$fb" = 1 ] || fail "foodbook leg: solcarrot:food_book not in inventory after give (count $fb)"
+    echo "inventory solcarrot:food_book count: $fb"
+    ctl select solcarrot:food_book
+    ctl use-item --hold 0.5
+    ctl wait 10
+    screen_json=$(timeout 45 "$CTL" --socket "$SOCK" --timeout 30 screen) \
+        || fail "foodbook leg: ctl screen timed out with the readout menu open"
+    echo "screen reply: $screen_json"
+    want_count=5
+    if [ "$SELFTEST" = 1 ]; then want_count=4; fi
+    want_title="Food Book: $want_count unique foods tasted, next milestone at 10 (5 to go)"
+    want_items="minecraft:apple,minecraft:baked_potato,minecraft:bread,minecraft:carrot,minecraft:cooked_beef"
+    # Container slots are numbered 300+ in the screen reply (book-probe-offscreen.log);
+    # slots 0-35 are the player's own inventory in the same reply.
+    slot_items=$(echo "$screen_json" | jq -r '[.slots[]? | select(.item != null and .slot >= 300) | .item] | sort | join(",")')
+    slot_count=$(echo "$screen_json" | jq -r '[.slots[]? | select(.item != null and .slot >= 300)] | length')
+    got_title=$(echo "$screen_json" | jq -r '[.title[]?.text] | join("")')
+    if [ "$SELFTEST" = 1 ]; then
+        fail "SELFTEST foodbook: expected counted $want_count (title '$want_title'), observed slot_count=$slot_count items=[$slot_items] title='$got_title'"
+    fi
+    [ "$slot_count" = 5 ] || fail "foodbook leg: expected 5 readout slots, got $slot_count (items [$slot_items])"
+    [ "$slot_items" = "$want_items" ] || fail "foodbook leg: readout slots mismatch: got [$slot_items], want [$want_items]"
+    [ "$got_title" = "$want_title" ] || fail "foodbook leg: readout title mismatch: got '$got_title', want '$want_title'"
+    echo "readout title exact via ctl screen .title: $got_title"
+    echo "readout slots exact (5): $slot_items"
+    ctl close >/dev/null 2>&1 || true
+    ctl wait 5
+    echo "== craft the book at a table (shapeless book + carrot) =="
+    ctl command "execute in minecraft:the_end run setblock 3 64 3 minecraft:crafting_table" >/dev/null
+    python3 "$PORT/tools/craft_check.py" "$SOCK" "$CTL" 3 64 3 || fail "foodbook leg: craft check failed"
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    sleep 2
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: food book readout matches /foodlist size (5 foods, next milestone 10 with 5 to go) and book + carrot crafts solcarrot:food_book with ingredients consumed"
     echo "EXIT:0"
     exit 0
 fi
@@ -328,7 +532,8 @@ expect_progress "Next milestone at 5 foods (5 to go)"
 if [ "$MODE" = control ]; then
     ctl quit >/dev/null 2>&1 || true
     trap - EXIT
-    rm -rf "$SCRATCH"
+    sleep 2
+    rm -rf "$SCRATCH" 2>/dev/null || true
     echo "CONTROL PASS: five foods, a re-eat and a sixth food stayed at 20 max health with hearts_per_milestone=0"
     echo "EXIT:0"
     exit 0
@@ -396,6 +601,7 @@ sleep 1
 
 ctl quit >/dev/null 2>&1 || true
 trap - EXIT
-rm -rf "$SCRATCH"
+sleep 2
+rm -rf "$SCRATCH" 2>/dev/null || true
 echo "PASS: 4 foods stayed 20, 5 reached 24, a re-eat and a sixth stayed 24, a potion was ignored, clear returned to 20, 24 survived a restart, sync replied exactly, milestone progress parsed at every size, and a guest got the exact other-player refusal"
 echo "EXIT:0"

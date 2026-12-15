@@ -6,10 +6,11 @@
 //!
 //! The pure rules live in [`runtime`] and are unit-tested by `cargo test`; this file is the
 //! glue only — the one `impl Hooks`, the per-player state, the max-health write and the three
-//! `/foodlist` usages. Ten moments:
+//! `/foodlist` usages. Eleven moments:
 //!
 //! - `server_about_to_start`: read `config/solcarrot.conf` (writing the defaults).
 //! - `add_server_reload_listeners`: request a config re-read after a server data reload.
+//! - `right_click_item`: open the food book readout menu with the book in hand.
 //! - `server_started`: load the world's history file.
 //! - `world_lifecycle`/`server_stopping`: flush it when the world or server closes.
 //! - `living_entity_use_item_finish`: record a food when its use ran its time.
@@ -33,16 +34,16 @@ use std::sync::{
 use mod_api::{
     self, AddServerReloadListenersEvent, AttributeModifier, AttributeOperation, Command,
     CommandArgumentValue, CommandSource, FileToIdConverter, Flow, GameMode, Hooks, Host, HostSide,
-    Identifier, ItemStack, LivingEntityUseItemFinishEvent, ModifierLifetime, PlayerDiedEvent,
-    PlayerRef, PlayerTickPostEvent, RegisterCommandsEvent, ReloadApply, ReloadResourceError,
-    RunModCommandEvent, ServerAboutToStartEvent, ServerHost, ServerReloadContext,
-    ServerReloadListener, ServerStartedEvent, ServerStoppingEvent, Text, WorldLifecycleEvent,
-    WorldPhase,
+    Identifier, InteractionResult, ItemStack, LivingEntityUseItemFinishEvent, MenuReplace,
+    ModifierLifetime, PlayerDiedEvent, PlayerRef, PlayerTickPostEvent, RegisterCommandsEvent,
+    ReloadApply, ReloadResourceError, RightClickItemEvent, RunModCommandEvent,
+    ServerAboutToStartEvent, ServerHost, ServerReloadContext, ServerReloadListener,
+    ServerStartedEvent, ServerStoppingEvent, Text, WorldLifecycleEvent, WorldPhase,
 };
 
 use crate::runtime::{
     Command as FoodCommand, Config, FoodHistory, HEALTH_MODIFIER_ID, format_uuid_hex,
-    health_modifier_amount, milestones_achieved, progress,
+    health_modifier_amount, milestones_achieved, progress, should_count,
 };
 
 /// The attribute this mod adds to (`MaxHealthHandler.java:21`).
@@ -56,6 +57,9 @@ const FOOD_COMPONENT: &str = "minecraft:food";
 
 /// The nutrition field inside `minecraft:food`, in half drumsticks.
 const NUTRITION: &str = "nutrition";
+
+/// The crafted book item whose use opens the readout menu (`solcarrot:food_book`).
+const FOOD_BOOK_ID: &str = "solcarrot:food_book";
 
 /// One player's unique-food history.
 #[derive(Default)]
@@ -232,6 +236,67 @@ impl Hooks for Mod {
         let _ = event
             .listeners
             .add_listener(id, converter, Arc::new(ConfigReloadListener));
+    }
+
+    /// Right-clicking with the food book in hand opens its readout menu (the jar's
+    /// client GUI, `FoodBookScreen`): a chest menu whose title carries the counted
+    /// total and next milestone and whose slots carry one stack per counted food.
+    /// The pin has no registrar for a mod-owned screen class, so the menu is the
+    /// readout surface; clicks move nothing (the SDK hears them, the stacks stay).
+    fn right_click_item(&self, host: HostSide<'_>, event: &mut RightClickItemEvent<'_>) -> Flow {
+        let HostSide::Server(host) = host else {
+            return Flow::Continue;
+        };
+        if event.click.stack.item().id(&*host) != FOOD_BOOK_ID {
+            return Flow::Continue;
+        }
+        let uuid = event.click.player;
+        let (ids, count, config) = {
+            let guard = core();
+            let Some(core) = guard.as_ref() else {
+                return Flow::Continue;
+            };
+            (
+                counted_ids_in(core, &*host, uuid),
+                counted_in(core, &*host, uuid),
+                core.config.clone(),
+            )
+        };
+        let progress = progress(count, &config);
+        let title = match (progress.has_reached_max, progress.next_milestone) {
+            (true, _) => {
+                format!("Food Book: {count} unique foods tasted, every milestone reached")
+            }
+            (false, Some(next)) => format!(
+                "Food Book: {count} unique foods tasted, next milestone at {next} ({} to go)",
+                progress.foods_until_next.unwrap_or(0)
+            ),
+            (false, None) => format!("Food Book: {count} unique foods tasted"),
+        };
+        let rows = u8::try_from(ids.len().div_ceil(9)).unwrap_or(6).clamp(1, 6);
+        let items: Vec<Option<ItemStack>> = ids
+            .iter()
+            .take(54)
+            .filter_map(|id| {
+                host.item_key(&Identifier::parse(id).ok()?)
+                    .map(ItemStack::of)
+            })
+            .map(Some)
+            .collect();
+        if host
+            .open_menu(
+                uuid,
+                rows,
+                Text::literal(title),
+                items,
+                MenuReplace::CloseFirst,
+            )
+            .is_ok_and(|window| window.is_some())
+        {
+            *event.cancellation_result = InteractionResult::Success;
+            return Flow::Cancel;
+        }
+        Flow::Continue
     }
 
     /// Declare `/foodlist size|sync|clear [target]` (`FoodListCommand.java:49-55`).
@@ -448,6 +513,36 @@ fn counted(host: &dyn Host, uuid: u128) -> (usize, Config) {
     (counted_in(core, host, uuid), core.config.clone())
 }
 
+/// The counted food ids of a history under `config`, sorted and deduplicated: the
+/// list twin of the runtime's `counted_foods` count, for the food book menu's slots.
+/// The runtime itself stays byte-identical, so the filtering lives here in the glue.
+fn counted_food_ids<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+    nutrition_of: impl Fn(&str) -> Option<i32>,
+    config: &Config,
+) -> Vec<String> {
+    let mut counted: Vec<String> = ids
+        .into_iter()
+        .filter(|id| nutrition_of(id).is_some_and(|n| should_count(id, n, config)))
+        .map(str::to_owned)
+        .collect();
+    counted.sort();
+    counted.dedup();
+    counted
+}
+
+/// The same list against an already locked core (a hook that also writes must not lock
+/// twice).
+fn counted_ids_in(core: &Core, host: &dyn Host, uuid: u128) -> Vec<String> {
+    core.players.get(&uuid).map_or_else(Vec::new, |state| {
+        counted_food_ids(
+            state.history.iter(),
+            |id| nutrition_of(host, id),
+            &core.config,
+        )
+    })
+}
+
 /// The same count against an already locked core (a hook that also writes must not lock
 /// twice).
 fn counted_in(core: &Core, host: &dyn Host, uuid: u128) -> usize {
@@ -595,5 +690,66 @@ mod tests {
             );
         }
         assert!(may_query_other(false, None), "the console may");
+    }
+
+    #[test]
+    fn counted_food_ids_filters_and_sorts() {
+        let config = Config {
+            blacklist: vec!["minecraft:apple".to_owned()],
+            minimum_food_value: 4,
+            ..Config::default()
+        };
+        let nutrition = |id: &str| match id {
+            "minecraft:apple" => Some(4),
+            "minecraft:bread" => Some(5),
+            "minecraft:carrot" => Some(3),
+            "minecraft:baked_potato" => Some(5),
+            _ => None,
+        };
+        let ids = counted_food_ids(
+            [
+                "minecraft:carrot",
+                "minecraft:apple",
+                "minecraft:bread",
+                "minecraft:baked_potato",
+                "gone:stew",
+            ],
+            nutrition,
+            &config,
+        );
+        assert_eq!(ids, vec!["minecraft:baked_potato", "minecraft:bread"]);
+    }
+
+    #[test]
+    fn counted_food_ids_whitelist_overrides_blacklist() {
+        let config = Config {
+            blacklist: vec!["minecraft:carrot".to_owned()],
+            whitelist: vec!["minecraft:carrot".to_owned()],
+            ..Config::default()
+        };
+        let ids = counted_food_ids(
+            ["minecraft:carrot", "minecraft:bread"],
+            |_| Some(5),
+            &config,
+        );
+        assert_eq!(ids, vec!["minecraft:carrot"]);
+    }
+
+    #[test]
+    fn counted_food_ids_floor_still_applies_under_a_whitelist() {
+        let config = Config {
+            whitelist: vec!["minecraft:carrot".to_owned(), "minecraft:bread".to_owned()],
+            minimum_food_value: 4,
+            ..Config::default()
+        };
+        let ids = counted_food_ids(
+            ["minecraft:carrot", "minecraft:bread"],
+            |id| match id {
+                "minecraft:carrot" => Some(3),
+                _ => Some(5),
+            },
+            &config,
+        );
+        assert_eq!(ids, vec!["minecraft:bread"]);
     }
 }

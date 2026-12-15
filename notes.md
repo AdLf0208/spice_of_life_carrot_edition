@@ -701,16 +701,169 @@ max-health bonus immediately (five foods drop from 24 to 20 max health when the
 value is set to 0, and return to 24 when it is restored). Two new unit tests pin the
 once-only consumption and the listener id; the pure runtime is unchanged.
 
+## Filter/reset families in game (2026-12-15, evidence-only on 0.2.3)
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+**Gate (logged first):** `evidence/solcarrot-filterreset/gate.log`. Per key, the port
+already implements and unit-covers the upstream semantics, so this slice needed no
+product change and no TDD red (count-only legs; the two host-dependent glue rules are
+exactly what the in-game leg asserts):
+
+| key | upstream cite | port read path | verdict |
+|---|---|---|---|
+| `blacklist` | `SOLCarrotConfig.java:279-320` (FINDINGS.md:29) | parse runtime.rs:106; `should_count` :218-219 | expressible, tested in game |
+| `whitelist` | same (non-empty whitelist wins) | parse :107; `should_count` :220-221 | expressible, tested in game |
+| `minimum_food_value` | nutrition >= minimum (FINDINGS.md:29) | parse :108-112; `should_count` :215-216 | expressible, tested in game |
+| `limit_progression_to_survival` | `FoodTracker.java:29` (FINDINGS.md:20) | parse :118-122; glue `lib.rs:410-412` skips recording in creative | expressible, tested in game |
+| `reset_on_death` | `FoodList.java:86-89` (FINDINGS.md:25) | parse :113-117; glue `player_died` `lib.rs:204-215` | expressible, tested in game |
+
+Defaults match upstream (`Config::default` runtime.rs:56-68). Filtered foods are
+still recorded (runtime.rs:316-322, FINDINGS.md:22), and counting recomputes over
+the whole history under the current config (`counted_foods` :227-235), so each
+phase below asserts the retroactive count exactly. The reload route is the proven
+configreload one (console reload, `Reloading!` parsed every time).
+
+**In-game proof (one running game, FILTERRESET leg):** edit config on disk, console
+reload, eat, assert `/foodlist size` (ctl chat) and the history file exact per phase:
+
+```
+config set: blacklist = minecraft:apple
+size 0 (blacklist: apple recorded but not counted)
+history minecraft:apple lines: 1
+size 1 (control bread counts while apple is blacklisted)
+config set: whitelist = minecraft:carrot
+size 0 (whitelist carrot only: apple and bread no longer count)
+size 0 (whitelist: baked_potato recorded but not counted)
+size 1 (whitelist: carrot counts)
+config set: minimum_food_value = 4
+size 3 (minimum 4: apple4 bread5 potato5 count, carrot3 does not)
+size 3 (minimum: beetroot1 recorded but below the floor)
+history minecraft:beetroot lines: 1
+size 4 (minimum: cooked_chicken6 counts)
+config set: limit_progression_to_survival = true
+size 6 (limit on with defaults: all six recorded foods count)
+max health 24 (six counted foods reach the first milestone)
+size 6 (limit: creative golden_carrot not counted)
+history minecraft:golden_carrot lines: 0
+config set: limit_progression_to_survival = false
+size 7 (limit off: creative golden_carrot recorded and counted)
+history minecraft:golden_carrot lines: 1
+config set: reset_on_death = true
+gamemode reply: {"chat":["Set own game mode to Survival Mode"],"ok":true}
+damage reply: {"chat":["Applied 1000.0 damage to Player28901"],"ok":true}
+respawn reply: {"ok":true}
+size 0 (reset_on_death: death cleared the history)
+max health 20 (reset_on_death: bonus gone after death)
+PASS: blacklist, whitelist, minimum_food_value, limit_progression_to_survival and reset_on_death proven in one running game
+```
+
+SELFTEST leg inverts only the post-death health expectation:
+`FAIL: SELFTEST reset: inverted post-death expectation (must fail): expected max health 24, got 20`
++ EXIT:1. Default, MODE=control and configreload (24 to 20 to 24 live reload) legs
+green in the same run (second combined lease; reload SELFTEST FAIL + EXIT:1 kept).
+Logs in `evidence/solcarrot/repin-7ec3f5b/`: `e2e-filterreset.log`,
+`e2e-filterreset-selftest.log`, `e2e-filterreset-reload.log`,
+`e2e-filterreset-reload-selftest.log`, `e2e-filterreset-default.log`,
+`e2e-filterreset-control.log`. Headless scenario: no screenshot, no visual check.
+
+**Evidence-only:** no product bytes changed (only `tools/e2e.sh` gained the
+FILTERRESET leg). Package unchanged: **0.2.3, 34872 B, sha256
+3fba5c6ca9c2212632f1958957925cec466fbfab0bab16760759516f7f36aa78** — proven by two
+fresh forwarded builds byte-identical to the delivered package plus check/fits/
+verify on those bytes. No 0.2.4 bump (nothing to publish); publishable for this
+slice is **no**, the unchanged 0.2.3 bytes already shipped.
+
+| family | verdict |
+|---|---|
+| blacklist (recorded, not counted; control counts) | tested (FILTERRESET leg) |
+| whitelist overrides blacklist, retroactive recount | tested (FILTERRESET leg) |
+| minimum_food_value floor (below-floor recorded, not counted) | tested (FILTERRESET leg) |
+| limit_progression_to_survival in creative (not recorded) | tested (FILTERRESET leg) |
+| reset_on_death (death clears, bonus gone) | tested (FILTERRESET leg + SELFTEST inversion) |
+| food book item/GUI, client sync packet, sounds/particles, attachment store | not ported (unchanged gaps from slice 1) |
+
+## Food book (2026-12-15, version 0.2.4)
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+**Gate (logged first):** `evidence/solcarrot-foodbook/gate.log` (plus probe addendum).
+From the jar (`solcarrot-1.21.1-1.16.6.jar`): item `solcarrot:food_book`, shapeless
+recipe book + carrot, advancement unlock, and a client `FoodBookScreen` whose stats
+readout is the ProgressInfo data (counted foods, next milestone) the port already
+computes. Per sub-family at pin 7ec3f5b:
+
+| sub-family | verdict |
+|---|---|
+| book item registration | expressible — content item on the vanilla `minecraft:book` template + lang name (deviation: vanilla book texture, the jar custom texture is not carried) |
+| recipe carry | expressible — shapeless JSON; 26.3 ingredients are plain strings (the jar `{"item":…}` objects are dropped as malformed; attempt2 kept). Advancement unlock not carried (minimal item+recipe) |
+| bespoke multi-page screen | `blocked(custom_screen_registrar)` — no registrar for a mod-owned Screen class at this pin |
+| readout menu (landed scope) | expressible — `right_click_item` opens a chest menu via `host.open_menu`; title carries counted foods + next milestone, slots carry one stack per counted food (cap 54) |
+| readout parse route | `ctl screen` under `--offscreen`: `.title[].text` exact + container slots 300+. Headless `ctl screen`/`ui` time out with a mod menu open (attempt1 kept, guard-killed); parsed-only claim, no screenshot |
+
+**Implementation:** TDD red first (forwarded E0425 for the new glue helper), then the
+minimal glue in `src/lib.rs` — `counted_food_ids` (sorted counted list twin of the
+runtime count; `runtime.rs` byte-unchanged) with 3 new tests (23 to 26) and the
+`right_click_item` hook opening the menu. Content minimum: item JSON, recipe JSON,
+one lang line. Version 0.2.3 to 0.2.4 (unused; published head is 0.2.3).
+
+**In-game proof (same build, FOODBOOK leg):**
+
+```
+readout title exact via ctl screen .title: Food Book: 5 unique foods tasted, next milestone at 10 (5 to go)
+readout slots exact (5): minecraft:apple,minecraft:baked_potato,minecraft:bread,minecraft:carrot,minecraft:cooked_beef
+book + carrot -> {"count": 1, "item": "solcarrot:food_book", "slot": 200}
+inventory after taking it -> {"solcarrot:food_book": 1}
+CRAFT PASS: shapeless book + carrot -> 1 solcarrot:food_book, ingredients consumed
+PASS: food book readout matches /foodlist size (5 foods, next milestone 10 with 5 to go) and book + carrot crafts solcarrot:food_book with ingredients consumed
+```
+
+Crafting negative control: a book alone leaves the result slot empty. SELFTEST
+inverts the counted total: `FAIL: SELFTEST foodbook: expected counted 4 …, observed
+slot_count=5 items=[…] title='Food Book: 5 unique foods tasted, …'` + EXIT:1.
+Senior legs green same run (filter/reset, configreload 24 to 20 to 24, default,
+MODE=control). Kept failures, named: attempt1 headless screen timeout (guard
+EXIT:124), attempt2 malformed-ingredient recipe, attempt3 harness `rm` race after
+CRAFT PASS (fixed in the harness), one launcher shared-cache race (exit 10, retry
+green). Logs in `evidence/solcarrot/repin-7ec3f5b/` (`e2e-foodbook*.log`).
+
+**Ladder (forwarded first):** unit 26 passed; clippy 0 warnings (after fixing
+field-reassign-with-default in the new tests); fmt clean; build ×2 byte-identical;
+check 0.2.4 native-1/7ec3f5b EXIT 0; fits made-for EXIT 0; verify-sdk-package 1/1.
+Package: `solcarrot.hmod` **0.2.4, 37897 B, sha256
+e03f076bef02e326a942e6df6acfae0b7fe08857c8aec7c7474b3d481f9cdeb5**, 13 entries.
+Launcher: forwarded attempt exit 7 logged, then pin-built override scoped-local
+(`native-7ec3f5b-cbffb3e142e2`); e2e forwarded attempts logged per leg (EXIT:1
+remote nightly), proof legs scoped-local. Publishable: **yes** for 0.2.4 (not
+published by this slice).
+
+| family | verdict |
+|---|---|
+| food book item (give, name from lang) | tested (FOODBOOK leg) |
+| book recipe (shapeless, output + consumed ingredients, negative control) | tested (craft helper) |
+| readout menu (title + counted slots match `/foodlist size`) | tested (FOODBOOK leg + SELFTEST inversion) |
+| bespoke multi-page GUI screen | blocked(custom_screen_registrar) |
+| recipe advancement unlock, custom book texture | not carried (recorded deviations) |
+| tooltips, milestone sounds/particles, attachment store | not ported (unchanged gaps) |
+
+**Changelog for 0.2.4:** The Food Book is carried: a shapeless book and carrot
+recipe crafts solcarrot:food_book from the vanilla book template, and right-clicking
+with it opens a readout menu whose title states the counted unique foods and the
+next milestone and whose slots show one stack per counted food, matching
+/foodlist size exactly. Three new unit tests pin the counted-ids filtering; the
+pure runtime is unchanged. The jar multi-page screen has no pin registrar and stays
+blocked.
+
 ## Next slice
 
-In-game proof of the filter and reset families, which are unit-tested but never
-asserted in a running game (gap list carried since the recut coverage table:
-blacklist, whitelist, `minimum_food_value`, `limit_progression_to_survival` and
-`reset_on_death` stay covered by runtime tests only). Gate first on the same config
-service and reload route now proven: write a config that blacklists one food (and a
-second config for the whitelist floor), launch, eat the blacklisted food and a
-control food, and assert through `ctl chat "/foodlist size"` that the counted total
-stays 0 while the remembered history still records the food, then reload with
-`reset_on_death = true`, die, and assert size 0 and max health exactly 20 with
-SELFTEST=1 inverting the death expectation to FAIL + EXIT:1. Fits the logic tier
-(same config file, same hooks, no new content).
+Tooltips, the next slice-1 gap with jar text already identified
+(`tooltip.solcarrot.cheap`, `tooltip.solcarrot.disabled.blacklist`,
+`tooltip.solcarrot.disabled.whitelist` in the jar lang; upstream
+`client/TooltipHandler.class`). Gate first on the tooltip surface at pin 7ec3f5b
+(screen_tooltip / gather-effect hooks and the ctl parse route for a hovered
+inventory slot under `--offscreen`; absent surface means `blocked(<symbol>)` for
+that route). If expressible: blacklist a food via the proven config+reload route,
+open the inventory offscreen with that food hovered, and assert the parsed tooltip
+text equals the jar blacklist line exactly while a control food shows no such line,
+with SELFTEST=1 inverting the expectation to FAIL + EXIT:1. Fits the logic tier
+plus a client-surface hook; sounds/particles remain deferred unless gated in.
