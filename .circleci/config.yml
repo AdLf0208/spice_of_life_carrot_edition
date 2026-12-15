@@ -38,7 +38,10 @@ jobs:
           name: Pin facts + fetch/verify SDK api-source slice (GH template pattern)
           command: |
             set -eu
-            pin=$(python3 -c "import tomllib;print(tomllib.load(open('horizon-mod.toml','rb'))['native']['horizon'])")
+            # cimg/rust:1.99.1 ships Python 3.10 (no tomllib, 3.11+); read the
+            # manifest pin with grep/sed instead (run 13:36Z failure quoted in
+            # var/migration/circleci-test-solcarrot.md retry section).
+            pin=$(grep -E '^horizon[[:space:]]*=' horizon-mod.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
             echo "SDK_PIN=$pin"
             echo "$pin" > logs/sdk-pin.txt
             if [ ! -f .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml ]; then
