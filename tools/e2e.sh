@@ -31,6 +31,10 @@
 # assert the opened readout menu's slots + title match the /foodlist size values
 # exactly, then craft book+carrot at a table via tools/craft_check.py.
 # FOODBOOK=1 SELFTEST=1 inverts the counted total (FAIL EXIT:1, naming observed).
+# TOOLTIPS=1 (offscreen): blacklist apple via config+reload, parsed probe line for
+# the held stack exact, control bread none exact, then survival-inventory hover
+# screenshots (scroll-at slot centers; agent vision-reads the PNGs after the leg).
+# TOOLTIPS=1 SELFTEST=1 inverts the parsed line expectation (FAIL EXIT:1).
 #
 # Two paths moved with the SDK and are the only edits since the last run:
 #   - the history file is `<save>/horizon-mod-data/solcarrot/foods.tsv` (the host's own
@@ -68,6 +72,7 @@ CONTROL=${CONTROL:-0}
 RELOAD=${RELOAD:-0}
 FILTERRESET=${FILTERRESET:-0}
 FOODBOOK=${FOODBOOK:-0}
+TOOLTIPS=${TOOLTIPS:-0}
 CONTROL_GAME=${CONTROL_GAME:-}
 WORLD=SolCarrotE2E
 # The world's mod data folder, where the SDK's file service keeps the history.
@@ -154,7 +159,7 @@ launch() {
     # The readout menu's `ctl screen` reply times out with no renderer (probe:
     # book-probe.log, guard idle-killed attempt1); --offscreen renders without a
     # window and the screen reply carries slots + title (book-probe-offscreen.log).
-    if [ "$FOODBOOK" = 1 ]; then mode_flag=--offscreen; fi
+    if [ "$FOODBOOK" = 1 ] || [ "$TOOLTIPS" = 1 ]; then mode_flag=--offscreen; fi
     started=$("$CTL" --socket "$SOCK" launch \
         --game "$GAME" --world "$WORLD" --seed 20261103 --creative "$mode_flag" --wait \
         --resources "$RES")
@@ -467,6 +472,107 @@ if [ "$FOODBOOK" = 1 ]; then
     sleep 2
     rm -rf "$SCRATCH" 2>/dev/null || true
     echo "PASS: food book readout matches /foodlist size (5 foods, next milestone 10 with 5 to go) and book + carrot crafts solcarrot:food_book with ingredients consumed"
+    echo "EXIT:0"
+    exit 0
+fi
+
+if [ "$TOOLTIPS" = 1 ]; then
+    echo "== tooltips: blacklist apple via config + console reload =="
+    conf="$CONFIG_DIR/solcarrot.conf"
+    shot_dir=/home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/_shared/evidence/solcarrot-tooltips/screenshots
+    mkdir -p "$shot_dir"
+    [ -s "$conf" ] || fail "tooltips leg: no config at $conf"
+    sed -i "s/^blacklist = .*/blacklist = minecraft:apple/" "$conf"
+    grep -q '^blacklist = minecraft:apple$' "$conf" || fail "tooltips leg: blacklist edit did not land"
+    echo "config set: blacklist = minecraft:apple"
+    reload_reply=$(ctl command "reload")
+    echo "reload reply: $reload_reply"
+    echo "$reload_reply" | grep -q 'Reloading!' || fail "tooltips leg: console reload did not reply Reloading!"
+    ctl wait 20 >/dev/null
+    ctl give minecraft:apple 1
+    ctl give minecraft:bread 1
+    ctl wait 5
+    inv=$(ctl inventory | jq -c '.counts')
+    echo "inventory counts: $inv"
+    echo "$inv" | grep -q '"minecraft:apple":1' || fail "tooltips leg: apple missing after give: $inv"
+    echo "$inv" | grep -q '"minecraft:bread":1' || fail "tooltips leg: bread missing after give: $inv"
+
+    want_line="This food is in the blacklist and thus cannot improve your health."
+    if [ "$SELFTEST" = 1 ]; then
+        want_line="This food is not in the whitelist and thus cannot improve your health."
+    fi
+    # Probe replies are read as the NEW chat lines since a snapshot (the tail
+    # window would otherwise re-match the previous probe's line).
+    chat_snapshot() { ctl messages 30 | jq -c '.chat // []'; }
+    new_lines() {
+        jq -r -n --argjson b "$1" --argjson a "$2" '
+            ($b | group_by(.) | map({k: .[0], n: length})) as $B
+            | ($a | group_by(.) | map({k: .[0], n: length})) as $A
+            | [ $A[] | . as $x
+                | (($B | map(select(.k == $x.k)) | .[0].n) // 0) as $bn
+                | range(0; $x.n - $bn) | $x.k ]
+            | .[]'
+    }
+    before=$(chat_snapshot)
+    ctl select minecraft:apple
+    ctl wait 5 >/dev/null
+    ctl chat "/foodlist tooltip" >/dev/null
+    ctl wait 6 >/dev/null
+    after=$(chat_snapshot)
+    new8=$(new_lines "$before" "$after")
+    echo "probe apple new chat: $(echo "$new8" | tr '\n' '|')"
+    if ! grep -Fxq "$want_line" <<<"$new8"; then
+        obs=$(grep -E 'This food is|Food Book tooltip' <<<"$new8" | head -1)
+        fail "tooltips leg: expected parsed line '$want_line', observed '${obs:-nothing}'"
+    fi
+    echo "parsed tooltip line (apple, blacklisted): $want_line"
+
+    before=$(chat_snapshot)
+    ctl select minecraft:bread
+    ctl wait 5 >/dev/null
+    ctl chat "/foodlist tooltip" >/dev/null
+    ctl wait 6 >/dev/null
+    after=$(chat_snapshot)
+    new8=$(new_lines "$before" "$after")
+    echo "probe bread new chat: $(echo "$new8" | tr '\n' '|')"
+    grep -Fxq "Food Book tooltip: none" <<<"$new8" \
+        || fail "tooltips leg: control bread expected 'Food Book tooltip: none', observed: $(grep -E 'This food is|Food Book tooltip' <<<"$new8" | head -1)"
+    if grep -Fq "blacklist and thus cannot improve" <<<"$new8"; then
+        fail "tooltips leg: control bread carried the blacklist line"
+    fi
+    echo "parsed tooltip control (bread): Food Book tooltip: none"
+
+    if [ "$SELFTEST" = 1 ]; then
+        fail "SELFTEST tooltips: inverted parsed-line expectation (must fail above)"
+    fi
+
+    echo "== hover screenshots (survival inventory, scroll-at slot centers) =="
+    gm_reply=$(ctl command "gamemode survival $HOST_NAME")
+    echo "gamemode reply: $gm_reply"
+    echo "$gm_reply" | grep -q 'Survival Mode' || fail "tooltips leg: gamemode switch refused: $gm_reply"
+    ctl wait 5 >/dev/null
+    ctl open-inventory
+    ctl wait 10 >/dev/null
+    timeout 40 "$CTL" --socket "$SOCK" --timeout 30 scroll-at 141 187 1 >/dev/null \
+        || fail "tooltips leg: scroll-at apple slot failed"
+    ctl wait 8 >/dev/null
+    ctl screenshot "$shot_dir/tooltip-blacklist.png" >/dev/null \
+        || fail "tooltips leg: blacklist screenshot failed"
+    [ -s "$shot_dir/tooltip-blacklist.png" ] || fail "tooltips leg: blacklist screenshot empty"
+    echo "screenshot (apple hover): $shot_dir/tooltip-blacklist.png"
+    timeout 40 "$CTL" --socket "$SOCK" --timeout 30 scroll-at 159 187 1 >/dev/null \
+        || fail "tooltips leg: scroll-at bread slot failed"
+    ctl wait 8 >/dev/null
+    ctl screenshot "$shot_dir/tooltip-control.png" >/dev/null \
+        || fail "tooltips leg: control screenshot failed"
+    [ -s "$shot_dir/tooltip-control.png" ] || fail "tooltips leg: control screenshot empty"
+    echo "screenshot (bread hover): $shot_dir/tooltip-control.png"
+    ctl close >/dev/null 2>&1 || true
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: blacklisted apple parsed tooltip line exact, control bread none exact, hover screenshots taken (vision read in report)"
     echo "EXIT:0"
     exit 0
 fi

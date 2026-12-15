@@ -854,16 +854,92 @@ next milestone and whose slots show one stack per counted food, matching
 pure runtime is unchanged. The jar multi-page screen has no pin registrar and stays
 blocked.
 
+## Tooltips (2026-12-15, version 0.2.5)
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+**Gate (logged first):** `evidence/solcarrot-tooltips/gate.log` (plus probe addendum).
+Jar line inventory (`tooltip.solcarrot.*` in `en_us.json`): `hearty.not_eaten`,
+`hearty.eaten`, `cheap.eaten`, `cheap`, `disabled.blacklist`, `disabled.whitelist`,
+`disabled.eaten`, plus the upstream toggle `config.solcarrot.is_food_tooltip_enabled`.
+Handler: `client/TooltipHandler.class`. Landed scope this slice is the minimal
+first-line subset: the two disabled lines. The hearty/cheap/eaten-variant lines and
+the upstream enable toggle are not carried (table below).
+
+| route / line | verdict |
+|---|---|
+| `item_tooltip` global client hook (append route) | expressible — `event.lines.push((Text, u32::MAX))`, betteradvancedtooltips precedent |
+| `screen_tooltip` Part hook | wrong route — block-entity-scoped over no item |
+| ctl hover positioning | measured — survival inventory + `scroll-at <slot center> 1` hovers (vision: tooltips drawn); `mouse-move` refuses in open screens |
+| ctl tooltip text readback | `blocked(ctl_screen_tooltip_field)` — `screen`/`state`/`ui`/`events` expose no tooltip text while hovering (probe4); no tesseract on the box |
+| parsed proof route (landed) | `/foodlist tooltip` probe usage reports the held stack's line into chat (betteradvancedtooltips precedent), SELFTEST-invertible; the drawn line itself is proven by screenshot + vision read |
+
+**Implementation:** TDD red first (forwarded E0425), then glue in `src/lib.rs`:
+`disabled_tooltip` (blacklist line, whitelist line, whitelist-overrides-blacklist,
+glob patterns; 3 new tests, 26 to 29; `runtime.rs` byte-unchanged), the client
+`item_tooltip` hook appending the line for food stacks the lists disable, and the
+`/foodlist tooltip` probe usage over the held stack. Version 0.2.4 to 0.2.5
+(unused; published head is 0.2.4).
+
+**In-game proof (offscreen, TOOLTIPS leg):** blacklist apple via config edit +
+console reload (`Reloading!` parsed), give apple+bread:
+
+```
+probe apple new chat: This food is in the blacklist and thus cannot improve your health.|
+parsed tooltip line (apple, blacklisted): This food is in the blacklist and thus cannot improve your health.
+probe bread new chat: Food Book tooltip: none|
+parsed tooltip control (bread): Food Book tooltip: none
+PASS: blacklisted apple parsed tooltip line exact, control bread none exact, hover screenshots taken (vision read in report)
+```
+
+Vision (agent read-opened both PNGs, `evidence/solcarrot-tooltips/screenshots/`):
+`tooltip-blacklist.png` shows the survival inventory with the apple hovered and the
+tooltip box reading “Apple” / “This food is in the blacklist and thus cannot improve
+your health.”; `tooltip-control.png` shows bread hovered with the tooltip reading
+only “Bread”. Vision and parsed probe agree; no discrepancy. SELFTEST inverts the
+parsed expectation (whitelist line expected, blacklist observed) FAIL + EXIT:1.
+Senior legs green same run (foodbook readout/craft, filter/reset, configreload,
+default, MODE=control). Kept failures named: attempt1 tail-window harness bug
+(stale line re-matched), attempt2 server select-lag (fixed with settle waits),
+probe1–4 route measurements. Logs in `evidence/solcarrot/repin-7ec3f5b/`
+(`e2e-tooltips*.log`).
+
+**Ladder (forwarded first; released launcher 0.2.110 primary logged):** unit 29
+passed; clippy 0 warnings (after borrow-deref fixes); fmt clean; build ×2
+byte-identical; check 0.2.5 native-1/7ec3f5b EXIT 0; fits made-for EXIT 0;
+verify-sdk-package 1/1. Launcher: forwarded released attempt exit 7 (far-side
+nightly, logged), local released build succeeded directly
+(`native-7ec3f5b-24a96b7e72fe`, no override needed); e2e forwarded attempts per
+leg logged EXIT:1, proof legs scoped-local offscreen. Package: `solcarrot.hmod`
+**0.2.5, 39487 B, sha256
+910d580eca2f0eaba766cb0bb5ff1eaa7f5f098d72a97d9e9f3a08cd2fc5ee9e**, 13 entries.
+Publishable: **yes** for 0.2.5 (not published by this slice).
+
+| tooltip line | verdict |
+|---|---|
+| `disabled.blacklist` | tested (parsed probe exact + vision draw) |
+| `disabled.whitelist` | tested (unit rules; same code path — in-game hover leg covers blacklist only) |
+| `hearty.not_eaten`, `hearty.eaten` | not carried |
+| `cheap`, `cheap.eaten`, `disabled.eaten` | not carried |
+| upstream enable toggle (`is_food_tooltip_enabled`) | not carried (port config has no such key) |
+| ctl tooltip text readback field | blocked(ctl_screen_tooltip_field) |
+
+**Changelog for 0.2.5:** Foods the filter lists disable now say why in their
+tooltip: the client item_tooltip hook appends the jar blacklist or whitelist line
+for a filtered food stack, with the same whitelist-over-blacklist precedence as
+counting. A /foodlist tooltip usage reports the held stack's line (or the none
+marker) into chat. Three new unit tests pin the rule; the pure runtime is
+unchanged. The hearty, cheap and eaten-variant lines are not carried.
+
 ## Next slice
 
-Tooltips, the next slice-1 gap with jar text already identified
-(`tooltip.solcarrot.cheap`, `tooltip.solcarrot.disabled.blacklist`,
-`tooltip.solcarrot.disabled.whitelist` in the jar lang; upstream
-`client/TooltipHandler.class`). Gate first on the tooltip surface at pin 7ec3f5b
-(screen_tooltip / gather-effect hooks and the ctl parse route for a hovered
-inventory slot under `--offscreen`; absent surface means `blocked(<symbol>)` for
-that route). If expressible: blacklist a food via the proven config+reload route,
-open the inventory offscreen with that food hovered, and assert the parsed tooltip
-text equals the jar blacklist line exactly while a control food shows no such line,
-with SELFTEST=1 inverting the expectation to FAIL + EXIT:1. Fits the logic tier
-plus a client-surface hook; sounds/particles remain deferred unless gated in.
+Milestone sounds and particles, the remaining slice-1 presentation gap (notes
+Differences item 3; jar `message.solcarrot.finished.*` lines and the client sound
+calls around `FoodTracker`). Gate first on the sound/particle surfaces at pin
+7ec3f5b (play-sound / particle helpers and the ctl readback route — `ctl status`
+`.heard` sound counts have port precedent) and on the upstream trigger (milestone
+reached action-bar line already exists in the port). If expressible: eat to the
+fifth food offscreen and assert the parsed heard-sound count for the milestone
+sound rises by exactly the named sound while a re-eat control adds none, with
+SELFTEST=1 inverting the count to FAIL + EXIT:1; particles ride only if a stamped
+surface and a parsed route both exist.

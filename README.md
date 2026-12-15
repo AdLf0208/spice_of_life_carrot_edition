@@ -9,7 +9,8 @@ foods raises their maximum health by `2 * hearts_per_milestone` — with the def
 the twenty-fifth to 40. A re-eaten food, a filtered food (below `minimum_food_value`,
 blacklisted, or outside a non-empty whitelist) and a consumable that is not food do not
 count. The crafted Food Book (book + carrot) opens a readout menu of the foods that count;
-`/foodlist size|sync|clear [target]` remains the command form.
+`/foodlist size|sync|clear [target]` remains the command form, and a filtered food's tooltip
+names why it does not count (`/foodlist tooltip` reports the held stack's line).
 
 ## The package (flat SDK layout, mod API 0.2)
 
@@ -17,7 +18,7 @@ count. The crafted Food Book (book + carrot) opens a readout menu of the foods t
 solcarrot.hmod          the delivered package (built by `cargo horizon-mod build`)
 horizon-mod.toml        the manifest and the only identity: id, version, api, [native] pins
 Cargo.toml              one crate; its only dependency is the pinned SDK's API crate
-src/lib.rs              the one `impl mod_api::Hooks` — the eleven moments, the health write,
+src/lib.rs              the one `impl mod_api::Hooks` — the twelve moments, the health write,
                         the three /foodlist usages
 src/config.rs           config/solcarrot.conf through the host's own config service
 src/store.rs            the history file in the save's mod data folder

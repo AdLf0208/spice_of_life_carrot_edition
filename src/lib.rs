@@ -6,11 +6,12 @@
 //!
 //! The pure rules live in [`runtime`] and are unit-tested by `cargo test`; this file is the
 //! glue only — the one `impl Hooks`, the per-player state, the max-health write and the three
-//! `/foodlist` usages. Eleven moments:
+//! `/foodlist` usages. Twelve moments:
 //!
 //! - `server_about_to_start`: read `config/solcarrot.conf` (writing the defaults).
 //! - `add_server_reload_listeners`: request a config re-read after a server data reload.
 //! - `right_click_item`: open the food book readout menu with the book in hand.
+//! - `item_tooltip`: name why a filtered food does not count, in its tooltip.
 //! - `server_started`: load the world's history file.
 //! - `world_lifecycle`/`server_stopping`: flush it when the world or server closes.
 //! - `living_entity_use_item_finish`: record a food when its use ran its time.
@@ -32,17 +33,18 @@ use std::sync::{
 };
 
 use mod_api::{
-    self, AddServerReloadListenersEvent, AttributeModifier, AttributeOperation, Command,
-    CommandArgumentValue, CommandSource, FileToIdConverter, Flow, GameMode, Hooks, Host, HostSide,
-    Identifier, InteractionResult, ItemStack, LivingEntityUseItemFinishEvent, MenuReplace,
-    ModifierLifetime, PlayerDiedEvent, PlayerRef, PlayerTickPostEvent, RegisterCommandsEvent,
-    ReloadApply, ReloadResourceError, RightClickItemEvent, RunModCommandEvent,
-    ServerAboutToStartEvent, ServerHost, ServerReloadContext, ServerReloadListener,
-    ServerStartedEvent, ServerStoppingEvent, Text, WorldLifecycleEvent, WorldPhase,
+    self, AddServerReloadListenersEvent, AttributeModifier, AttributeOperation, ClientHost,
+    Command, CommandArgumentValue, CommandSource, FileToIdConverter, Flow, GameMode, Hooks, Host,
+    HostSide, Identifier, InteractionResult, ItemStack, ItemTooltipEvent,
+    LivingEntityUseItemFinishEvent, MenuReplace, ModifierLifetime, PlayerDiedEvent, PlayerRef,
+    PlayerTickPostEvent, RegisterCommandsEvent, ReloadApply, ReloadResourceError,
+    RightClickItemEvent, RunModCommandEvent, ServerAboutToStartEvent, ServerHost,
+    ServerReloadContext, ServerReloadListener, ServerStartedEvent, ServerStoppingEvent, Text,
+    WorldLifecycleEvent, WorldPhase,
 };
 
 use crate::runtime::{
-    Command as FoodCommand, Config, FoodHistory, HEALTH_MODIFIER_ID, format_uuid_hex,
+    Command as FoodCommand, Config, FoodHistory, HEALTH_MODIFIER_ID, format_uuid_hex, glob_matches,
     health_modifier_amount, milestones_achieved, progress, should_count,
 };
 
@@ -299,11 +301,28 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// Declare `/foodlist size|sync|clear [target]` (`FoodListCommand.java:49-55`).
+    /// A food stack's tooltip names why the filter lists disable it (the jar's
+    /// `TooltipHandler` disabled lines): appended only for foods the lists
+    /// disable. The hearty/cheap/eaten lines are not carried (recorded scope).
+    fn item_tooltip(&self, host: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>) {
+        let id = event.stack.item().id(host);
+        // Only foods carry a line; a stack with no food component is skipped.
+        let Some(_) = nutrition_of(host, &id) else {
+            return;
+        };
+        let config = config_snapshot().unwrap_or_else(|| config::load(host));
+        if let Some(line) = disabled_tooltip(&id, &config) {
+            event.lines.push((Text::literal(line), u32::MAX));
+        }
+    }
+
+    /// Declare `/foodlist size|sync|clear [target]` (`FoodListCommand.java:49-55`)
+    /// and the `tooltip` probe usage below.
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         for usage in [
             "foodlist size [target:player]",
             "foodlist sync [target:player]",
+            "foodlist tooltip",
         ] {
             event.commands.push(Command::new(usage));
         }
@@ -320,14 +339,32 @@ impl Hooks for Mod {
         host: &mut dyn ServerHost,
         event: &mut RunModCommandEvent<'_>,
     ) -> Flow {
+        let sender = match event.source {
+            CommandSource::Player { player, .. } => Some(*player),
+            _ => None,
+        };
+        // The tooltip probe: report the disabled line for the held stack (the same
+        // rule the client hook appends), or the none marker. There is no ctl
+        // readback field for a hovered tooltip's text at this pin (measured), so
+        // this is the parsed route; the drawn line itself is proven by screenshot.
+        if event.command.literals.len() == 2
+            && event.command.literals[0] == "foodlist"
+            && event.command.literals[1] == "tooltip"
+        {
+            let Some(player) = sender else {
+                let _ = host
+                    .commands()
+                    .feedback(Text::literal("A player, or a player target, is needed"));
+                return Flow::Cancel;
+            };
+            let reply = held_tooltip_line(&*host, player);
+            let _ = host.commands().feedback(Text::literal(reply));
+            return Flow::Cancel;
+        }
         let Some((command, target)) =
             requested(&event.command.literals, event.command.argument("target"))
         else {
             return Flow::Continue;
-        };
-        let sender = match event.source {
-            CommandSource::Player { player, .. } => Some(*player),
-            _ => None,
         };
         let permission = match event.source {
             CommandSource::Player { permission, .. } => Some(*permission),
@@ -511,6 +548,58 @@ fn counted(host: &dyn Host, uuid: u128) -> (usize, Config) {
         return (0, Config::default());
     };
     (counted_in(core, host, uuid), core.config.clone())
+}
+
+/// The jar's disabled-by-blacklist tooltip line (`tooltip.solcarrot.disabled.blacklist`).
+const TOOLTIP_BLACKLIST_LINE: &str =
+    "This food is in the blacklist and thus cannot improve your health.";
+
+/// The jar's disabled-by-whitelist tooltip line (`tooltip.solcarrot.disabled.whitelist`).
+const TOOLTIP_WHITELIST_LINE: &str =
+    "This food is not in the whitelist and thus cannot improve your health.";
+
+/// The tooltip line naming why `id` cannot count under the filter lists, or `None`
+/// when the lists do not disable it. Precedence mirrors `should_count`: a non-empty
+/// whitelist decides alone (the blacklist is ignored there); with no whitelist the
+/// blacklist decides. Nutrition plays no part in either disabled line.
+fn disabled_tooltip(id: &str, config: &Config) -> Option<&'static str> {
+    if config.whitelist.is_empty() {
+        config
+            .blacklist
+            .iter()
+            .any(|pattern| glob_matches(pattern, id))
+            .then_some(TOOLTIP_BLACKLIST_LINE)
+    } else if config.whitelist.iter().any(|p| glob_matches(p, id)) {
+        None
+    } else {
+        Some(TOOLTIP_WHITELIST_LINE)
+    }
+}
+
+/// The probe usage's answer for a player's main-hand stack: its disabled line, or
+/// the none marker (also for a non-food or empty hand).
+fn held_tooltip_line(host: &dyn ServerHost, player: PlayerRef) -> String {
+    let none = || "Food Book tooltip: none".to_owned();
+    let Some(slot) = player
+        .selected_slot(host)
+        .and_then(|selected| u32::try_from(selected).ok())
+    else {
+        return none();
+    };
+    let Some(stack) = player.inventory_slots(host).and_then(|slots| {
+        slots
+            .into_iter()
+            .find(|(at, _)| *at == slot)
+            .map(|(_, s)| s)
+    }) else {
+        return none();
+    };
+    let id = stack.item().id(host);
+    if nutrition_of(host, &id).is_none() {
+        return none();
+    }
+    let config = config_snapshot().unwrap_or_default();
+    disabled_tooltip(&id, &config).map_or_else(none, str::to_owned)
 }
 
 /// The counted food ids of a history under `config`, sorted and deduplicated: the
@@ -751,5 +840,46 @@ mod tests {
             &config,
         );
         assert_eq!(ids, vec!["minecraft:bread"]);
+    }
+
+    #[test]
+    fn tooltip_line_names_the_blacklist() {
+        let config = Config {
+            blacklist: vec!["minecraft:apple".to_owned()],
+            ..Config::default()
+        };
+        assert_eq!(
+            disabled_tooltip("minecraft:apple", &config),
+            Some("This food is in the blacklist and thus cannot improve your health.")
+        );
+        assert_eq!(disabled_tooltip("minecraft:bread", &config), None);
+    }
+
+    #[test]
+    fn tooltip_line_whitelist_miss_and_override() {
+        let config = Config {
+            blacklist: vec!["minecraft:carrot".to_owned()],
+            whitelist: vec!["minecraft:carrot".to_owned()],
+            ..Config::default()
+        };
+        // Whitelisted wins over the blacklist, as in counting.
+        assert_eq!(disabled_tooltip("minecraft:carrot", &config), None);
+        assert_eq!(
+            disabled_tooltip("minecraft:bread", &config),
+            Some("This food is not in the whitelist and thus cannot improve your health.")
+        );
+    }
+
+    #[test]
+    fn tooltip_line_blacklist_glob_matches() {
+        let config = Config {
+            blacklist: vec!["minecraft:*".to_owned()],
+            ..Config::default()
+        };
+        assert_eq!(
+            disabled_tooltip("minecraft:apple", &config),
+            Some("This food is in the blacklist and thus cannot improve your health.")
+        );
+        assert_eq!(disabled_tooltip("other:apple", &config), None);
     }
 }
