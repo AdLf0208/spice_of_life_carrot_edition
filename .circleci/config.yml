@@ -133,7 +133,10 @@ jobs:
           command: |
             set -eu
             mkdir -p logs
-            E2E_ROOT="$PWD/.e2e-root"
+            # Outside the workspace (like GH $RUNNER_TEMP): native-build
+            # scans $PWD and rejects .toml files under .e2e-root/.../tools/
+            # fixtures as unexpected package paths (pipeline 4, quoted).
+            E2E_ROOT="$HOME/.e2e-root"
             mkdir -p "$E2E_ROOT/root/data" "$E2E_ROOT/root/config" "$E2E_ROOT/root/home" "$E2E_ROOT/scratch"
             pin=$(grep -E '^horizon[[:space:]]*=' horizon-mod.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
             sums=$(curl -fsSL "https://dl.playhorizon.dev/sdk-$pin/SHA256SUMS" | sha256sum | cut -d' ' -f1)
