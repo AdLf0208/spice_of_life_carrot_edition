@@ -306,8 +306,10 @@ jobs:
             assert not d.get('left_out'), d.get('left_out')
             print('native-mods.json OK:', d.get('horizon', '')[:7], [m.get('id') for m in d.get('mods', [])])
             PYEOF
-            exp() { rm -rf "$2"; mkdir -p "$2"; for f in "$1"/horizon-client "$1"/horizon-ctl "$1"/lib*.so "$1"/horizon-wasm-std.wasm "$1"/research-lock.json "$1"/PLAY.txt; do [ -e "$f" ] && cp -a "$f" "$2/"; done; [ -d "$1/horizon-native-mods" ] && cp -a "$1/horizon-native-mods" "$2/" || true; [ -f "$1"/native-mods.json" ] && cp -a "$1"/native-mods.json" "$2/" || true; echo "exported $1 -> $2 ($(ls "$2" | wc -l) entries)"; }
+            exp() { rm -rf "$2"; mkdir -p "$2"; for f in "$1"/horizon-client "$1"/horizon-ctl "$1"/lib*.so "$1"/horizon-wasm-std.wasm "$1"/research-lock.json "$1"/PLAY.txt; do if test -e "$f"; then cp -a "$f" "$2/"; fi; done; if test -d "$1/horizon-native-mods"; then cp -a "$1/horizon-native-mods" "$2/"; fi; if test -f "$1/native-mods.json"; then cp -a "$1/native-mods.json" "$2/"; fi; echo "exported $1 -> $2 ($(ls "$2" | wc -l) entries)"; ls "$2"; }
             exp "$built" "$E2E_ROOT/exports/$MOD_ID"
+            test -d "$E2E_ROOT/exports/$MOD_ID/horizon-native-mods" || { echo "export missing horizon-native-mods dir"; exit 1; }
+            echo "built export horizon-native-mods contents:"; ls "$E2E_ROOT/exports/$MOD_ID/horizon-native-mods"
             exp "$V/$NIGHTLY_TAG" "$E2E_ROOT/exports/control"
             if ldd "$E2E_ROOT/exports/$MOD_ID/horizon-client" 2>/dev/null | grep -q 'not found'; then echo "exported game misses libraries:"; ldd "$E2E_ROOT/exports/$MOD_ID/horizon-client" | grep 'not found'; exit 1; fi
             echo "exported built $(basename "$built") + control $NIGHTLY_TAG; ldd clean"
