@@ -312,7 +312,8 @@ jobs:
           name: Run tools/e2e.sh (default leg, Xvfb/lavapipe in-step)
           command: |
             set -a; . ./.e2e-env; set +a
-            sudo mkdir -p /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports /tmp/opencode
+            sudo mkdir -p /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports
+            sudo mkdir -p /tmp/opencode && sudo chown "$(id -u):$(id -g)" /tmp/opencode
             sudo ln -sfn "$PWD" /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/solcarrot
             Xvfb :90 -screen 0 1280x720x24 -nolisten tcp > /dev/null 2>&1 &
             XVFB_PID=$!
@@ -335,7 +336,8 @@ jobs:
           name: Inverted SELFTEST leg (must fail)
           command: |
             set -a; . ./.e2e-env; set +a
-            sudo mkdir -p /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports /tmp/opencode
+            sudo mkdir -p /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports
+            sudo mkdir -p /tmp/opencode && sudo chown "$(id -u):$(id -g)" /tmp/opencode
             sudo ln -sfn "$PWD" /home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/solcarrot
             Xvfb :90 -screen 0 1280x720x24 -nolisten tcp > /dev/null 2>&1 &
             XVFB_PID=$!
