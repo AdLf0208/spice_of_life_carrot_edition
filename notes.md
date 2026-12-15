@@ -931,15 +931,89 @@ counting. A /foodlist tooltip usage reports the held stack's line (or the none
 marker) into chat. Three new unit tests pin the rule; the pure runtime is
 unchanged. The hearty, cheap and eaten-variant lines are not carried.
 
+## Milestone sounds (2026-12-15, version 0.2.6)
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
+
+**Gate (logged first):** `evidence/solcarrot-milestonesounds/gate.log` (plus addendum).
+Upstream trigger (`FoodTracker.java:38-70` in the 1.21 clone): after `addFood`, when
+`MaxHealthHandler.updateFoodHPModifier` reports a new milestone, the client plays
+`SoundEvents.PLAYER_LEVELUP` (`minecraft:entity.player.levelup`, source PLAYERS,
+volume/pitch 1.0, lines 44-52) gated by the client toggle
+`shouldPlayMilestoneSounds` (default true); HEART x12 particles (+ HAPPY_VILLAGER
+x16 at max) behind `shouldSpawnMilestoneParticles` (default true); END_ROD x12
+intermediate particles behind `shouldSpawnIntermediateParticles` (default true).
+`.heard` semantics re-derived from pin source: `audio.heard` is a cumulative
+per-sound-id `BTreeMap<String,u32>` incremented in every audio play path
+(`horizon-client-render` audio.rs `record_heard`), exposed whole by `ctl status`;
+the subtitle-listening bool gates engine notifications, not these increments.
+Our server `level.play_sound` broadcasts to the integrated client, which registers
+exactly once (proven below, not assumed).
+
+| family | verdict |
+|---|---|
+| milestone level-up sound | expressible — server `level.play_sound` at the existing milestone branch (same condition as the action-bar line); tested in game |
+| milestone/intermediate particles | `blocked(particles_cumulative_readback)` — spawn surface exists (`send_particles`) but `ParticleEngine::made` has no increment site at this pin, so no cumulative ctl readback exists |
+| client toggles (`should_play_milestone_sounds` etc.) | not carried (upstream client config; port config is the server file — deviation recorded) |
+| action-bar milestone line readback | not claimed — no ctl readback field for action-bar text at this pin (conditional clause) |
+
+**Implementation:** TDD red first (forwarded E0425), then glue in `src/lib.rs`:
+`milestone_sound(before, after, config)` pure rule (3 new tests incl re-eat and
+configured-milestone edges, 29 to 32; `runtime.rs` byte-unchanged) shared by the
+action-bar line and the new server play at the eater's position
+(`minecraft:entity.player.levelup`, PLAYERS, 1.0/1.0 — volume/pitch/category match
+upstream; the jar plays client-side, the port plays server-side at the same
+trigger, deviation recorded). Version 0.2.5 to 0.2.6 (unused; published head 0.2.5).
+
+**In-game proof (offscreen SOUNDS leg):**
+
+```
+heard minecraft:entity.player.levelup baseline: 0
+heard minecraft:entity.player.levelup after four foods: 0
+heard minecraft:entity.player.levelup after fifth food: 1 (baseline 0)
+heard levelup delta at milestone: 1
+heard minecraft:entity.player.levelup after re-eat: 1
+PASS: milestone levelup heard count rose by exactly 1 at the fifth food and a re-eat added none (action-bar line not ctl-readable, not claimed)
+```
+
+SELFTEST expects delta 2 and fails naming observed (baseline 0, after 1).
+Senior legs green same run (foodbook readout/craft, tooltips, filter/reset,
+configreload, default, MODE=control); the tooltip screenshots were re-taken this
+run and re-read (vision: blacklist line drawn, control clean — agree). Kept
+failures named: one mistyped pin hash in a fits attempt (corrected, FITS_EXIT:2 then
+green), one forwarded-as-local launcher attempt (exit 127, re-run local released
+green). Logs in `evidence/solcarrot/repin-7ec3f5b/` (`e2e-milestonesounds*.log`).
+
+**Ladder (forwarded first; released launcher 0.2.110 primary logged):** unit 32
+passed; clippy 0 warnings; fmt clean; build ×2 byte-identical; check 0.2.6
+native-1/7ec3f5b EXIT 0; fits made-for EXIT 0; verify-sdk-package 1/1. Launcher:
+forwarded released attempt exit 7 (far-side nightly, logged), local released build
+succeeded directly (`native-7ec3f5b-765368bd99bb`, no override); e2e forwarded
+attempts per leg EXIT:1, proof legs scoped-local offscreen. Package:
+`solcarrot.hmod` **0.2.6, 40784 B, sha256
+fd88d5b9bd3b056078b5988ff62bf319912e46a8945d7764bcdc3c350b4cba1b**, 13 entries.
+Publishable: **yes** for 0.2.6 (not published by this slice).
+
+| family | verdict |
+|---|---|
+| milestone sound (levelup, delta exactly 1, re-eat none) | tested (SOUNDS leg + SELFTEST inversion) |
+| milestone particles (HEART / HAPPY_VILLAGER) | blocked(particles_cumulative_readback) |
+| intermediate END_ROD particles | blocked(particles_cumulative_readback) |
+| client milestone toggles | not carried (deviation recorded) |
+| attachment-vs-file store trade-off | not ported (unchanged) |
+
+**Changelog for 0.2.6:** Reaching a milestone now plays the vanilla level-up sound
+at the eater, matching the jar trigger, volume, pitch and sound category. The
+pure milestone-crossing rule is unit-tested including re-eat and configured
+milestone edges; the pure runtime is unchanged. Milestone particles stay blocked:
+the pin has a particle spawn surface but no cumulative particle readback.
+
 ## Next slice
 
-Milestone sounds and particles, the remaining slice-1 presentation gap (notes
-Differences item 3; jar `message.solcarrot.finished.*` lines and the client sound
-calls around `FoodTracker`). Gate first on the sound/particle surfaces at pin
-7ec3f5b (play-sound / particle helpers and the ctl readback route — `ctl status`
-`.heard` sound counts have port precedent) and on the upstream trigger (milestone
-reached action-bar line already exists in the port). If expressible: eat to the
-fifth food offscreen and assert the parsed heard-sound count for the milestone
-sound rises by exactly the named sound while a re-eat control adds none, with
-SELFTEST=1 inverting the count to FAIL + EXIT:1; particles ride only if a stamped
-surface and a parsed route both exist.
+Nothing presentation-shaped remains from slice 1 except the blocked items
+recorded above (bespoke screen, particles, hearty/cheap tooltip lines, client
+toggles). The next honest slice is a re-verification pass at the next pin: when
+the pin moves, re-run the full ladder plus FOODBOOK/SOUNDS/TOOLTIPS/FILTERRESET
+legs on the new bytes before anything else. Until then the port is feature-complete
+against its gap list except the named blocked symbols: `custom_screen_registrar`,
+`particles_cumulative_readback`, `ctl_screen_tooltip_field`.

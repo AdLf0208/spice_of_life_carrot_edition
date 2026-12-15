@@ -10,7 +10,8 @@ the twenty-fifth to 40. A re-eaten food, a filtered food (below `minimum_food_va
 blacklisted, or outside a non-empty whitelist) and a consumable that is not food do not
 count. The crafted Food Book (book + carrot) opens a readout menu of the foods that count;
 `/foodlist size|sync|clear [target]` remains the command form, and a filtered food's tooltip
-names why it does not count (`/foodlist tooltip` reports the held stack's line).
+names why it does not count (`/foodlist tooltip` reports the held stack's line), and reaching
+a milestone plays the level-up sound.
 
 ## The package (flat SDK layout, mod API 0.2)
 

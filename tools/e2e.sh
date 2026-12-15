@@ -35,6 +35,9 @@
 # the held stack exact, control bread none exact, then survival-inventory hover
 # screenshots (scroll-at slot centers; agent vision-reads the PNGs after the leg).
 # TOOLTIPS=1 SELFTEST=1 inverts the parsed line expectation (FAIL EXIT:1).
+# SOUNDS=1 (offscreen): ctl status .heard baseline, eat to the fifth food and
+# assert minecraft:entity.player.levelup rises by exactly 1, re-eat adds none.
+# SOUNDS=1 SELFTEST=1 inverts the delta to +2 (FAIL EXIT:1, naming observed).
 #
 # Two paths moved with the SDK and are the only edits since the last run:
 #   - the history file is `<save>/horizon-mod-data/solcarrot/foods.tsv` (the host's own
@@ -73,6 +76,7 @@ RELOAD=${RELOAD:-0}
 FILTERRESET=${FILTERRESET:-0}
 FOODBOOK=${FOODBOOK:-0}
 TOOLTIPS=${TOOLTIPS:-0}
+SOUNDS=${SOUNDS:-0}
 CONTROL_GAME=${CONTROL_GAME:-}
 WORLD=SolCarrotE2E
 # The world's mod data folder, where the SDK's file service keeps the history.
@@ -159,7 +163,7 @@ launch() {
     # The readout menu's `ctl screen` reply times out with no renderer (probe:
     # book-probe.log, guard idle-killed attempt1); --offscreen renders without a
     # window and the screen reply carries slots + title (book-probe-offscreen.log).
-    if [ "$FOODBOOK" = 1 ] || [ "$TOOLTIPS" = 1 ]; then mode_flag=--offscreen; fi
+    if [ "$FOODBOOK" = 1 ] || [ "$TOOLTIPS" = 1 ] || [ "$SOUNDS" = 1 ]; then mode_flag=--offscreen; fi
     started=$("$CTL" --socket "$SOCK" launch \
         --game "$GAME" --world "$WORLD" --seed 20261103 --creative "$mode_flag" --wait \
         --resources "$RES")
@@ -573,6 +577,56 @@ if [ "$TOOLTIPS" = 1 ]; then
     trap - EXIT
     rm -rf "$SCRATCH" 2>/dev/null || true
     echo "PASS: blacklisted apple parsed tooltip line exact, control bread none exact, hover screenshots taken (vision read in report)"
+    echo "EXIT:0"
+    exit 0
+fi
+
+if [ "$SOUNDS" = 1 ]; then
+    echo "== milestone sound: .heard baseline, fifth food, re-eat control =="
+    heard_levelup() {
+        ctl status | jq -r '.heard["minecraft:entity.player.levelup"] // 0'
+    }
+    ctl wait 10 >/dev/null
+    base=$(heard_levelup)
+    echo "heard minecraft:entity.player.levelup baseline: $base"
+    for food in minecraft:apple minecraft:bread minecraft:carrot minecraft:baked_potato; do
+        eat "$food"
+    done
+    ctl wait 10 >/dev/null
+    pre=$(heard_levelup)
+    [ "$pre" = "$base" ] || fail "sounds leg: levelup heard count moved before any milestone (baseline $base, after four foods $pre)"
+    echo "heard minecraft:entity.player.levelup after four foods: $pre"
+    expect_health 20 "sounds leg: four foods below the milestone"
+    eat minecraft:cooked_beef
+    ctl wait 10 >/dev/null
+    after=$(heard_levelup)
+    echo "heard minecraft:entity.player.levelup after fifth food: $after (baseline $base)"
+    expect_health 24 "sounds leg: fifth food reaches the milestone"
+    n=$(size)
+    [ "$n" = 5 ] || fail "sounds leg: expected size 5 at the milestone, got $n"
+    expect_progress "Next milestone at 10 foods (5 to go)"
+    delta=$((after - base))
+    want_delta=1
+    if [ "$SELFTEST" = 1 ]; then want_delta=2; fi
+    if [ "$delta" != "$want_delta" ]; then
+        fail "sounds leg: expected levelup delta $want_delta, observed delta $delta (baseline $base, after $after)"
+    fi
+    echo "heard levelup delta at milestone: $delta"
+    eat minecraft:apple
+    ctl wait 10 >/dev/null
+    again=$(heard_levelup)
+    echo "heard minecraft:entity.player.levelup after re-eat: $again"
+    if [ "$SELFTEST" != 1 ] && [ "$again" != "$after" ]; then
+        fail "sounds leg: re-eat control moved the levelup count ($after -> $again)"
+    fi
+    if [ "$SELFTEST" = 1 ]; then
+        fail "SELFTEST sounds: inverted delta expectation (must fail above)"
+    fi
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: milestone levelup heard count rose by exactly 1 at the fifth food and a re-eat added none (action-bar line not ctl-readable, not claimed)"
     echo "EXIT:0"
     exit 0
 fi

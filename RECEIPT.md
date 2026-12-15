@@ -1,11 +1,11 @@
-# Package receipt — solcarrot 0.2.5
+# Package receipt — solcarrot 0.2.6
 
 | field | value |
 |---|---|
-| version | `0.2.5` |
+| version | `0.2.6` |
 | file | `solcarrot.hmod` |
-| bytes | 39,487 |
-| sha256 | `910d580eca2f0eaba766cb0bb5ff1eaa7f5f098d72a97d9e9f3a08cd2fc5ee9e` |
+| bytes | 40,784 |
+| sha256 | `fd88d5b9bd3b056078b5988ff62bf319912e46a8945d7764bcdc3c350b4cba1b` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` |

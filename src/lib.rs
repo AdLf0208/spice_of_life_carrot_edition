@@ -39,8 +39,8 @@ use mod_api::{
     LivingEntityUseItemFinishEvent, MenuReplace, ModifierLifetime, PlayerDiedEvent, PlayerRef,
     PlayerTickPostEvent, RegisterCommandsEvent, ReloadApply, ReloadResourceError,
     RightClickItemEvent, RunModCommandEvent, ServerAboutToStartEvent, ServerHost,
-    ServerReloadContext, ServerReloadListener, ServerStartedEvent, ServerStoppingEvent, Text,
-    WorldLifecycleEvent, WorldPhase,
+    ServerReloadContext, ServerReloadListener, ServerStartedEvent, ServerStoppingEvent,
+    SoundSource, Text, WorldLifecycleEvent, WorldPhase,
 };
 
 use crate::runtime::{
@@ -62,6 +62,10 @@ const NUTRITION: &str = "nutrition";
 
 /// The crafted book item whose use opens the readout menu (`solcarrot:food_book`).
 const FOOD_BOOK_ID: &str = "solcarrot:food_book";
+
+/// The vanilla sound played when a milestone is reached (`SoundEvents.PLAYER_LEVELUP`
+/// at `FoodTracker.java:49`, volume and pitch 1.0, source PLAYERS).
+const MILESTONE_SOUND_ID: &str = "minecraft:entity.player.levelup";
 
 /// One player's unique-food history.
 #[derive(Default)]
@@ -513,7 +517,7 @@ fn record_food(host: &mut dyn ServerHost, stack: &ItemStack) {
     {
         return;
     }
-    let message = {
+    let (message, milestone) = {
         let mut guard = core();
         let core = guard.get_or_insert_with(Core::default);
         let before = counted_in(core, &*host, uuid);
@@ -523,20 +527,35 @@ fn record_food(host: &mut dyn ServerHost, stack: &ItemStack) {
         };
         let after = counted_in(core, &*host, uuid);
         if !added.newly_added {
-            None
+            (None, false)
         } else {
             save(&*host, core);
+            let milestone = milestone_sound(before, after, &config);
             let reached = milestones_achieved(after, &config);
-            (reached > milestones_achieved(before, &config)).then(|| {
-                format!(
-                    "Milestone {reached} reached: {after} foods eaten (+{} hearts)",
-                    config.hearts_per_milestone
-                )
-            })
+            (
+                milestone.then(|| {
+                    format!(
+                        "Milestone {reached} reached: {after} foods eaten (+{} hearts)",
+                        config.hearts_per_milestone
+                    )
+                }),
+                milestone,
+            )
         }
     };
     if let Some(message) = message {
         let _ = player.action_bar(&mut *host, Text::literal(message));
+    }
+    if milestone {
+        // The jar's level-up ding at the milestone (FoodTracker.java:44-52). The
+        // jar plays it client-side; here the server plays it at the eater, which
+        // broadcasts to nearby players including the eater.
+        if let (Some(level), Some(at)) = (
+            host.level(host.dimension()),
+            player.entity().position(&*host),
+        ) {
+            let _ = level.play_sound(host, MILESTONE_SOUND_ID, at, SoundSource::Players, 1.0, 1.0);
+        }
     }
     apply_health(host, player, &config);
 }
@@ -600,6 +619,13 @@ fn held_tooltip_line(host: &dyn ServerHost, player: PlayerRef) -> String {
     }
     let config = config_snapshot().unwrap_or_default();
     disabled_tooltip(&id, &config).map_or_else(none, str::to_owned)
+}
+
+/// Whether the counted total crossing from `before` to `after` reaches a new
+/// milestone: the one condition the action-bar line and the level-up sound share
+/// (a re-eat leaves the count unchanged, so it never fires).
+fn milestone_sound(before: usize, after: usize, config: &Config) -> bool {
+    milestones_achieved(after, config) > milestones_achieved(before, config)
 }
 
 /// The counted food ids of a history under `config`, sorted and deduplicated: the
@@ -881,5 +907,38 @@ mod tests {
             Some("This food is in the blacklist and thus cannot improve your health.")
         );
         assert_eq!(disabled_tooltip("other:apple", &config), None);
+    }
+
+    #[test]
+    fn milestone_sound_fires_only_on_crossing() {
+        let config = Config::default();
+        assert!(
+            milestone_sound(4, 5, &config),
+            "4 -> 5 crosses the first milestone"
+        );
+        assert!(!milestone_sound(5, 6, &config), "5 -> 6 crosses nothing");
+        assert!(!milestone_sound(5, 5, &config), "a re-eat changes no count");
+        assert!(!milestone_sound(0, 4, &config), "below the first milestone");
+        assert!(
+            milestone_sound(9, 10, &config),
+            "9 -> 10 crosses the second"
+        );
+    }
+
+    #[test]
+    fn milestone_sound_follows_configured_milestones() {
+        let config = Config {
+            milestones: vec![3, 5],
+            ..Config::default()
+        };
+        assert!(milestone_sound(2, 3, &config));
+        assert!(!milestone_sound(3, 4, &config));
+        assert!(milestone_sound(4, 5, &config));
+        assert!(!milestone_sound(5, 6, &config));
+    }
+
+    #[test]
+    fn the_milestone_sound_is_the_vanilla_levelup() {
+        assert_eq!(MILESTONE_SOUND_ID, "minecraft:entity.player.levelup");
     }
 }
