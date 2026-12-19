@@ -7,7 +7,7 @@
 #
 # Cargo's name and version are not the mod's identity: horizon-mod.toml is.
 name = "solcarrot"
-version = "0.2.6"
+version = "0.2.10"
 edition = "2024"
 license = "LGPL-2.1"
 description = "Spice of Life: Carrot Edition for Horizon: a per-player unique-food history and milestone max-health bonus"

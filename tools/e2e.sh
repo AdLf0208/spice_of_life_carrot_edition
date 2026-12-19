@@ -6,8 +6,8 @@
 # Horizon retired that container, so the mod now loads from a flat `.hmod` built by the
 # launcher:
 #
-#   ports/tools/launcher-game.sh build solcarrot --rebuild
-#   eval "$(ports/tools/launcher-game.sh env solcarrot)"   # GAME/CTL/CONTROL_GAME/RES
+#   ports/tools/gh-slice.sh prepare (hosted) solcarrot --rebuild
+#   eval "$(ports/tools/hosted workflow env (gh-slice.sh) solcarrot)"   # GAME/CTL/CONTROL_GAME/RES
 #   ports/tools/build-slot.sh e2e --job recut-solcarrot --port ports/solcarrot -- \
 #       bash ports/solcarrot/tools/e2e.sh
 #
@@ -31,13 +31,30 @@
 # assert the opened readout menu's slots + title match the /foodlist size values
 # exactly, then craft book+carrot at a table via tools/craft_check.py.
 # FOODBOOK=1 SELFTEST=1 inverts the counted total (FAIL EXIT:1, naming observed).
-# TOOLTIPS=1 (offscreen): blacklist apple via config+reload, parsed probe line for
-# the held stack exact, control bread none exact, then survival-inventory hover
-# screenshots (scroll-at slot centers; agent vision-reads the PNGs after the leg).
-# TOOLTIPS=1 SELFTEST=1 inverts the parsed line expectation (FAIL EXIT:1).
+# TOOLTIPS=1 (offscreen): blacklist apple via config+reload, parsed probe lines
+# (each line spelled `<text> [<colour>]`, e.g. `[dark_gray]`), the
+# food_tooltip_enabled toggle off (no lines) and back on, disabled apple uneaten,
+# hearty bread uneaten then eaten, disabled-eaten apple, cheap carrot
+# (minimum_food_value=4) uneaten then eaten; hover screenshots.
+# TOOLTIPS=1 SELFTEST=1 inverts the hearty-eaten expectation (FAIL EXIT:1).
+# TOOLTIPS=1 SELFTEST=1 TOGGLE_INVERT=1 inverts the toggle-off expectation
+# (a line expected while the toggle is off; FAIL EXIT:1).
 # SOUNDS=1 (offscreen): ctl status .heard baseline, eat to the fifth food and
 # assert minecraft:entity.player.levelup rises by exactly 1, re-eat adds none.
 # SOUNDS=1 SELFTEST=1 inverts the delta to +2 (FAIL EXIT:1, naming observed).
+# GUESTSYNC=1: the attachment sub-row the owner save path does not block. A LAN
+# guest eats bread, leaves, the host saves and
+# `horizon-mod-data/solcarrot/foods.tsv` is deleted, the host relaunches and the
+# guest rejoins: the guest's own `/foodlist size` must read 1 from the guest's
+# saved player data (the guest record is the saved attachment map), while the
+# deleted world file cannot supply it. GUESTSYNC=1 SELFTEST=1 inverts the
+# expected size to 2 (FAIL EXIT:1, naming observed).
+# ATTACHMENT (always, in the default leg after the guest phase): the history
+# file is backed up and deleted; a relaunch must read five foods and 24 max
+# health from the player's saved attachment; /foodlist clear then deleting the
+# file again must read 0 (the clear reached the attachment); restoring the file
+# must read 5 again (the file still feeds the store). An offline target probe
+# records the pin's refusal (the `player` argument selects online players only).
 #
 # Two paths moved with the SDK and are the only edits since the last run:
 #   - the history file is `<save>/horizon-mod-data/solcarrot/foods.tsv` (the host's own
@@ -62,8 +79,8 @@
 # health.
 set -euo pipefail
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
-PORT=$CLONE/ports/solcarrot
+CLONE=${CLONE:-$PWD}
+PORT=${PORT:-$CLONE}
 CTL=${CTL:-$PORT/target/horizon-cargo/fast/horizon-ctl}
 GAME=${GAME:-$PORT/target/horizon-cargo/fast/horizon-client}
 RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
@@ -76,14 +93,16 @@ RELOAD=${RELOAD:-0}
 FILTERRESET=${FILTERRESET:-0}
 FOODBOOK=${FOODBOOK:-0}
 TOOLTIPS=${TOOLTIPS:-0}
+CLIENTSYNC=${CLIENTSYNC:-0}
 SOUNDS=${SOUNDS:-0}
+GUESTSYNC=${GUESTSYNC:-0}
 CONTROL_GAME=${CONTROL_GAME:-}
 WORLD=SolCarrotE2E
 # The world's mod data folder, where the SDK's file service keeps the history.
 STORE_DIR=${STORE_DIR:-horizon-mod-data/solcarrot}
 
 if [ "$CONTROL" = 1 ]; then
-    [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (launcher-game.sh env sets it)" >&2; echo "EXIT:1"; exit 1; }
+    [ -n "$CONTROL_GAME" ] || { echo "CONTROL=1 needs CONTROL_GAME (hosted workflow env (gh-slice.sh) sets it)" >&2; echo "EXIT:1"; exit 1; }
     GAME=$CONTROL_GAME
 fi
 [ -x "$CTL" ] || { echo "missing horizon-ctl: $CTL" >&2; echo "EXIT:1"; exit 1; }
@@ -163,7 +182,7 @@ launch() {
     # The readout menu's `ctl screen` reply times out with no renderer (probe:
     # book-probe.log, guard idle-killed attempt1); --offscreen renders without a
     # window and the screen reply carries slots + title (book-probe-offscreen.log).
-    if [ "$FOODBOOK" = 1 ] || [ "$TOOLTIPS" = 1 ] || [ "$SOUNDS" = 1 ]; then mode_flag=--offscreen; fi
+    if [ "$FOODBOOK" = 1 ] || [ "$TOOLTIPS" = 1 ] || [ "$SOUNDS" = 1 ] || [ "$CLIENTSYNC" = 1 ]; then mode_flag=--offscreen; fi
     started=$("$CTL" --socket "$SOCK" launch \
         --game "$GAME" --world "$WORLD" --seed 20261103 --creative "$mode_flag" --wait \
         --resources "$RES")
@@ -177,6 +196,31 @@ launch() {
     ctl command "execute in minecraft:the_end run fill -4 63 -4 4 63 4 minecraft:stone"
     ctl command "execute in minecraft:the_end run tp @s 0.5 64 0.5"
     ctl wait 10
+}
+
+# Diagnostic for the attachment phases: what the host's saved player data holds.
+# NBT strings keep their bytes, so the names are searchable once decompressed.
+# 26.3 keeps the owner's file under players/data (the old playerdata/ is scanned too).
+playerdata_report() {
+    python3 - "$SCRATCH/saves/$WORLD" <<'PY'
+import glob, gzip, sys, zlib
+root = sys.argv[1]
+paths = [root + '/level.dat'] + glob.glob(root + '/players/data/*.dat') + glob.glob(root + '/playerdata/*.dat')
+for path in paths:
+    try:
+        raw = open(path, 'rb').read()
+    except OSError:
+        continue
+    try:
+        data = gzip.decompress(raw)
+    except OSError:
+        try:
+            data = zlib.decompress(raw)
+        except zlib.error:
+            data = raw
+    print(f"playerdata {path.rsplit('/', 1)[-1]}: bytes={len(data)} "
+          f"solcarrot={b'solcarrot' in data} foods={b'foods' in data}")
+PY
 }
 
 if [ "$MODE" = control ]; then
@@ -483,7 +527,7 @@ fi
 if [ "$TOOLTIPS" = 1 ]; then
     echo "== tooltips: blacklist apple via config + console reload =="
     conf="$CONFIG_DIR/solcarrot.conf"
-    shot_dir=/home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/_shared/evidence/solcarrot-tooltips/screenshots
+    shot_dir=${SHOT_DIR:-/home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/_shared/evidence/solcarrot-tooltips/screenshots}
     mkdir -p "$shot_dir"
     [ -s "$conf" ] || fail "tooltips leg: no config at $conf"
     sed -i "s/^blacklist = .*/blacklist = minecraft:apple/" "$conf"
@@ -501,10 +545,7 @@ if [ "$TOOLTIPS" = 1 ]; then
     echo "$inv" | grep -q '"minecraft:apple":1' || fail "tooltips leg: apple missing after give: $inv"
     echo "$inv" | grep -q '"minecraft:bread":1' || fail "tooltips leg: bread missing after give: $inv"
 
-    want_line="This food is in the blacklist and thus cannot improve your health."
-    if [ "$SELFTEST" = 1 ]; then
-        want_line="This food is not in the whitelist and thus cannot improve your health."
-    fi
+    want_line="This food is in the blacklist and thus cannot improve your health. [dark_gray]"
     # Probe replies are read as the NEW chat lines since a snapshot (the tail
     # window would otherwise re-match the previous probe's line).
     chat_snapshot() { ctl messages 30 | jq -c '.chat // []'; }
@@ -517,6 +558,39 @@ if [ "$TOOLTIPS" = 1 ]; then
                 | range(0; $x.n - $bn) | $x.k ]
             | .[]'
     }
+    probe_expect() {
+        local item="$1" want="$2" label="$3"
+        local b a lines
+        b=$(chat_snapshot)
+        ctl select "$item" >/dev/null || fail "probe_expect: select $item failed"
+        ctl wait 5 >/dev/null
+        ctl chat "/foodlist tooltip" >/dev/null
+        ctl wait 6 >/dev/null
+        a=$(chat_snapshot)
+        lines=$(new_lines "$b" "$a")
+        echo "probe $label new chat: $(echo "$lines" | tr '\n' '|')"
+        if ! grep -Fxq "$want" <<<"$lines"; then
+            fail "tooltips leg: $label expected '$want', observed '$(echo "$lines" | grep -E 'This food is|Food Book tooltip|Eaten:|Not yet eaten' | head -1)'"
+        fi
+        echo "parsed tooltip $label: $want"
+    }
+    echo "== enable toggle: food_tooltip_enabled = false hides every line =="
+    toggle() {
+        sed -i "s/^food_tooltip_enabled = .*/food_tooltip_enabled = $1/" "$conf"
+        grep -q "^food_tooltip_enabled = $1$" "$conf" || fail "tooltips leg: toggle $1 edit did not land"
+        reload_reply=$(ctl command "reload")
+        echo "reload reply ($1): $reload_reply"
+        echo "$reload_reply" | grep -q 'Reloading!' || fail "tooltips leg: toggle $1 reload did not reply Reloading!"
+        ctl wait 20 >/dev/null
+    }
+    toggle false
+    if [ "${TOGGLE_INVERT:-0}" = 1 ]; then
+        probe_expect minecraft:apple "$want_line" "(apple, toggle off SELFTEST inversion)"
+        fail "TOGGLE SELFTEST: the disabled tooltip drew a line (the inversion must fail above)"
+    fi
+    probe_expect minecraft:apple "Food Book tooltip: none" "(apple, toggle off)"
+    toggle true
+    probe_expect minecraft:apple "$want_line" "(apple, toggle back on)"
     before=$(chat_snapshot)
     ctl select minecraft:apple
     ctl wait 5 >/dev/null
@@ -531,24 +605,48 @@ if [ "$TOOLTIPS" = 1 ]; then
     fi
     echo "parsed tooltip line (apple, blacklisted): $want_line"
 
-    before=$(chat_snapshot)
-    ctl select minecraft:bread
-    ctl wait 5 >/dev/null
-    ctl chat "/foodlist tooltip" >/dev/null
-    ctl wait 6 >/dev/null
-    after=$(chat_snapshot)
-    new8=$(new_lines "$before" "$after")
-    echo "probe bread new chat: $(echo "$new8" | tr '\n' '|')"
-    grep -Fxq "Food Book tooltip: none" <<<"$new8" \
-        || fail "tooltips leg: control bread expected 'Food Book tooltip: none', observed: $(grep -E 'This food is|Food Book tooltip' <<<"$new8" | head -1)"
-    if grep -Fq "blacklist and thus cannot improve" <<<"$new8"; then
-        fail "tooltips leg: control bread carried the blacklist line"
-    fi
-    echo "parsed tooltip control (bread): Food Book tooltip: none"
+    probe_expect minecraft:bread "Not yet eaten! What does it taste like? [dark_aqua]" "(bread, hearty uneaten)"
 
+    echo "== hearty eaten: eat bread, probe again =="
+    eat minecraft:bread
+    want_hearty="Eaten: Assisted in adding hearts [dark_green]"
     if [ "$SELFTEST" = 1 ]; then
-        fail "SELFTEST tooltips: inverted parsed-line expectation (must fail above)"
+        want_hearty="Not yet eaten! What does it taste like? [dark_aqua]"
     fi
+    probe_expect minecraft:bread "$want_hearty" "(bread, hearty eaten)"
+    if [ "$SELFTEST" = 1 ]; then
+        fail "SELFTEST tooltips: inverted hearty-eaten expectation (must fail above)"
+    fi
+
+    echo "== disabled eaten: eat blacklisted apple, probe =="
+    eat minecraft:apple
+    probe_expect minecraft:apple "Eaten: No noticeable effect [dark_red]|This food is in the blacklist and thus cannot improve your health. [dark_gray]" "(apple, disabled eaten)"
+
+    echo "== cheap: clear blacklist, minimum_food_value=4, reload =="
+    sed -i "s/^blacklist = .*/blacklist =/" "$conf"
+    grep -q '^blacklist =$' "$conf" || fail "tooltips leg: blacklist clear did not land"
+    sed -i "s/^minimum_food_value = .*/minimum_food_value = 4/" "$conf"
+    grep -q '^minimum_food_value = 4$' "$conf" || fail "tooltips leg: minimum edit did not land"
+    echo "config set: blacklist = , minimum_food_value = 4"
+    reload_reply=$(ctl command "reload")
+    echo "reload reply: $reload_reply"
+    echo "$reload_reply" | grep -q 'Reloading!' || fail "tooltips leg: cheap-phase reload did not reply Reloading!"
+    ctl wait 20 >/dev/null
+    ctl give minecraft:carrot 1
+    ctl wait 5 >/dev/null
+    probe_expect minecraft:carrot "This food is not nourishing enough to improve your health. [dark_gray]" "(carrot, cheap uneaten)"
+    eat minecraft:carrot
+    probe_expect minecraft:carrot "Eaten: No noticeable effect [dark_red]|This food is not nourishing enough to improve your health. [dark_gray]" "(carrot, cheap eaten)"
+
+    echo "== restore config for screenshots: blacklist apple, minimum 1 =="
+    sed -i "s/^blacklist =.*/blacklist = minecraft:apple/" "$conf"
+    grep -q '^blacklist = minecraft:apple$' "$conf" || fail "tooltips leg: blacklist restore did not land"
+    sed -i "s/^minimum_food_value = .*/minimum_food_value = 1/" "$conf"
+    grep -q '^minimum_food_value = 1$' "$conf" || fail "tooltips leg: minimum restore did not land"
+    reload_reply=$(ctl command "reload")
+    echo "reload reply: $reload_reply"
+    echo "$reload_reply" | grep -q 'Reloading!' || fail "tooltips leg: restore reload did not reply Reloading!"
+    ctl wait 20 >/dev/null
 
     echo "== hover screenshots (survival inventory, scroll-at slot centers) =="
     gm_reply=$(ctl command "gamemode survival $HOST_NAME")
@@ -567,16 +665,298 @@ if [ "$TOOLTIPS" = 1 ]; then
     timeout 40 "$CTL" --socket "$SOCK" --timeout 30 scroll-at 159 187 1 >/dev/null \
         || fail "tooltips leg: scroll-at bread slot failed"
     ctl wait 8 >/dev/null
-    ctl screenshot "$shot_dir/tooltip-control.png" >/dev/null \
-        || fail "tooltips leg: control screenshot failed"
-    [ -s "$shot_dir/tooltip-control.png" ] || fail "tooltips leg: control screenshot empty"
-    echo "screenshot (bread hover): $shot_dir/tooltip-control.png"
+    ctl screenshot "$shot_dir/tooltip-hearty.png" >/dev/null \
+        || fail "tooltips leg: hearty screenshot failed"
+    [ -s "$shot_dir/tooltip-hearty.png" ] || fail "tooltips leg: hearty screenshot empty"
+    echo "screenshot (bread hover): $shot_dir/tooltip-hearty.png"
+    echo "== toggle-off screenshot: apple hover draws no mod lines =="
+    toggle false
+    timeout 40 "$CTL" --socket "$SOCK" --timeout 30 scroll-at 141 187 1 >/dev/null \
+        || fail "tooltips leg: toggle-off scroll-at apple slot failed"
+    ctl wait 8 >/dev/null
+    ctl screenshot "$shot_dir/tooltip-toggle-off.png" >/dev/null \
+        || fail "tooltips leg: toggle-off screenshot failed"
+    [ -s "$shot_dir/tooltip-toggle-off.png" ] || fail "tooltips leg: toggle-off screenshot empty"
+    echo "screenshot (apple hover, toggle off): $shot_dir/tooltip-toggle-off.png"
+    toggle true
     ctl close >/dev/null 2>&1 || true
     ctl quit >/dev/null 2>&1 || true
     sleep 2
     trap - EXIT
     rm -rf "$SCRATCH" 2>/dev/null || true
-    echo "PASS: blacklisted apple parsed tooltip line exact, control bread none exact, hover screenshots taken (vision read in report)"
+    echo "PASS: disabled, hearty and cheap tooltip lines parsed exact in eaten and uneaten states, the enable toggle off drew nothing and on restored them, hover screenshots taken (vision read in report)"
+    echo "EXIT:0"
+    exit 0
+fi
+
+if [ "$CLIENTSYNC" = 1 ]; then
+    echo "== clientsync: LAN guest hover of an eaten hearty food =="
+    # 0.2.8: the guest client receives the eater's history over the
+    # typed sync packet (join/eat/sync send points), so its drawn
+    # tooltip eaten variant agrees with its own /foodlist tooltip
+    # probe. `SELFTEST=1` inverts the eaten probe expectation.
+    shot_dir=${SHOT_DIR:-/home/adlf/Desktop/all_the_mods_10_rust_rewrite/ports/_shared/evidence/solcarrot-clientsync/screenshots}
+    mkdir -p "$shot_dir"
+    PORT_NUMBER=$(ctl lan open 0 commands | jq -r '.port')
+    [ "$PORT_NUMBER" != "null" ] || fail "clientsync leg: the host did not open its world to LAN"
+    echo "  LAN port $PORT_NUMBER"
+    rm -f "$GSOCK"
+    HORIZON_HOME=$SCRATCH/guest timeout 180 "$CTL" --socket "$GSOCK" launch \
+        --game "$GAME" --offscreen --resources "$RES" --no-pause >/dev/null \
+        || fail "clientsync leg: guest launch failed"
+    gctl() { "$CTL" --socket "$GSOCK" "$@"; }
+    # The offscreen guest renders during startup, so wait for its title
+    # screen to answer before connecting (a fixed sleep raced on hosted).
+    guest_state=""
+    for _ in $(seq 1 90); do
+        guest_state=$(gctl state 2>/dev/null || true)
+        [ "$(jq -r '.screen // empty' <<<"${guest_state:-null}" 2>/dev/null)" = "title" ] && break
+        sleep 2
+    done
+    echo "  guest screen before connect=$(jq -r '.screen // "?"' <<<"${guest_state:-null}" 2>/dev/null)"
+    connect_reply=$("$CTL" --socket "$GSOCK" connect "127.0.0.1:$PORT_NUMBER" Guest 2>&1 || true)
+    echo "  guest connect: $connect_reply"
+    guest_state=""
+    for _ in $(seq 1 90); do
+        guest_state=$(gctl state)
+        [ "$(jq -r '.server.players // empty | length' <<<"$guest_state")" != "" ] && break
+        sleep 2
+    done
+    echo "  guest screen=$(jq -r '.screen // "?"' <<<"$guest_state")"
+    guest_gamemode() { # <survival|creative> -> the observed mode
+        local want=$1 mode=""
+        for _ in $(seq 1 10); do
+            ctl command "gamemode $want Guest" >/dev/null 2>&1 || true
+            gctl wait 5 >/dev/null
+            mode=$(gctl state | jq -r '.gamemode // "?"')
+            [ "$mode" = "$want" ] && break
+        done
+        printf '%s' "$mode"
+    }
+    guest_give() { # <item id>: stock one through the HOST console (a guest is not op)
+        local item=$1
+        for _ in 1 2; do
+            ctl command "give Guest $item 1" >/dev/null 2>&1 || true
+            gctl wait 5 >/dev/null
+            gctl inventory | jq -c '.counts' | grep -q "\"$item\":" && return 0
+        done
+        return 1
+    }
+    # Survival keeps the hover layout the TOOLTIPS leg measured (the survival
+    # inventory screen); the eat below switches to creative only because a
+    # survival guest at full hunger cannot finish a food (vanilla's canEat).
+    mode=$(guest_gamemode survival)
+    echo "guest game mode: $mode (survival)"
+    [ "$mode" = survival ] || fail "clientsync leg: guest did not switch to survival (gamemode=$mode)"
+    # TOOLTIPS order (apple, bread) so the measured hover slot centers carry over.
+    guest_give minecraft:apple || fail "clientsync leg: guest apple missing after give"
+    guest_give minecraft:bread || fail "clientsync leg: guest bread missing after give"
+    inv=$(gctl inventory | jq -c '.counts')
+    echo "guest inventory counts: $inv"
+    echo "$inv" | grep -q '"minecraft:apple":[0-9]' || fail "clientsync leg: guest apple missing after give: $inv"
+    echo "$inv" | grep -q '"minecraft:bread":[0-9]' || fail "clientsync leg: guest bread missing after give: $inv"
+
+    gchat_snapshot() { gctl messages 30 | jq -c '.chat // []'; }
+    gnew_lines() {
+        jq -r -n --argjson b "$1" --argjson a "$2" '
+            ($b | group_by(.) | map({k: .[0], n: length})) as $B
+            | ($a | group_by(.) | map({k: .[0], n: length})) as $A
+            | [ $A[] | . as $x
+                | (($B | map(select(.k == $x.k)) | .[0].n) // 0) as $bn
+                | range(0; $x.n - $bn) | $x.k ]
+            | .[]'
+    }
+    gprobe_expect() {
+        local item="$1" want="$2" label="$3"
+        local b a lines
+        b=$(gchat_snapshot)
+        gctl select "$item" >/dev/null || fail "gprobe_expect: select $item failed"
+        gctl wait 5 >/dev/null
+        gctl chat "/foodlist tooltip" >/dev/null
+        gctl wait 6 >/dev/null
+        a=$(gchat_snapshot)
+        lines=$(gnew_lines "$b" "$a")
+        echo "guest probe $label new chat: $(echo "$lines" | tr '\n' '|')"
+        if ! grep -Fxq "$want" <<<"$lines"; then
+            fail "clientsync leg: $label expected '$want', observed '$(echo "$lines" | grep -E 'This food is|Food Book tooltip|Eaten:|Not yet eaten' | head -1)'"
+        fi
+        echo "parsed guest tooltip $label: $want"
+    }
+    guest_hover_shot() {
+        local file="$1"
+        gctl open-inventory
+        gctl wait 10 >/dev/null
+        timeout 40 "$CTL" --socket "$GSOCK" --timeout 30 scroll-at 159 187 1 >/dev/null \
+            || fail "clientsync leg: guest scroll-at bread slot failed"
+        gctl wait 8 >/dev/null
+        gctl screenshot "$shot_dir/$file" >/dev/null \
+            || fail "clientsync leg: guest screenshot $file failed"
+        [ -s "$shot_dir/$file" ] || fail "clientsync leg: guest screenshot $file empty"
+        echo "guest screenshot (bread hover): $shot_dir/$file"
+        gctl close >/dev/null 2>&1 || true
+        gctl wait 5 >/dev/null
+    }
+
+    gprobe_expect minecraft:bread "Not yet eaten! What does it taste like? [dark_aqua]" "(guest bread, hearty uneaten)"
+    guest_hover_shot guest-tooltip-uneaten.png
+
+    echo "== guest eats bread (server records + syncs to the guest client) =="
+    mode=$(guest_gamemode creative)
+    echo "guest game mode for the eat: $mode (creative)"
+    [ "$mode" = creative ] || fail "clientsync leg: guest did not switch to creative for the eat (gamemode=$mode)"
+    gctl select minecraft:bread
+    gctl use-item --hold 2.2
+    gctl wait 20 >/dev/null
+    mode=$(guest_gamemode survival)
+    echo "guest game mode after the eat: $mode (survival)"
+    [ "$mode" = survival ] || fail "clientsync leg: guest did not return to survival after the eat (gamemode=$mode)"
+    guest_give minecraft:bread || fail "clientsync leg: guest bread missing after the eat"
+    want_hearty="Eaten: Assisted in adding hearts [dark_green]"
+    if [ "$SELFTEST" = 1 ]; then
+        want_hearty="Not yet eaten! What does it taste like? [dark_aqua]"
+    fi
+    gprobe_expect minecraft:bread "$want_hearty" "(guest bread, hearty eaten)"
+    if [ "$SELFTEST" = 1 ]; then
+        fail "SELFTEST clientsync: inverted guest eaten expectation (must fail above)"
+    fi
+
+    echo "== guest /foodlist sync, probe again exact =="
+    gctl chat "/foodlist sync" >/dev/null
+    gctl wait 6 >/dev/null
+    sync_reply=$(gctl messages 12 | jq -r '.chat[]' | grep -m1 -F 'Food list synced' || true)
+    echo "guest sync reply: ${sync_reply:-<none>}"
+    [ "$sync_reply" = "Food list synced" ] || fail "clientsync leg: guest sync did not reply exactly 'Food list synced' (got '${sync_reply:-nothing}')"
+    guest_give minecraft:bread || fail "clientsync leg: guest bread missing after sync"
+    gprobe_expect minecraft:bread "Eaten: Assisted in adding hearts [dark_green]" "(guest bread, after /foodlist sync)"
+    guest_hover_shot guest-tooltip-eaten.png
+
+    gctl quit >/dev/null 2>&1 || true
+    sleep 1
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: LAN guest client drew the eaten hearty line agreeing with its /foodlist tooltip probe (uneaten differential drawn, sync on eat and /foodlist sync), hover screenshots taken (vision read in report)"
+    echo "EXIT:0"
+    exit 0
+fi
+
+if [ "$GUESTSYNC" = 1 ]; then
+    echo "== guestsync: a LAN guest's saved attachment survives losing the world file =="
+    store="$SCRATCH/saves/$WORLD/$STORE_DIR/foods.tsv"
+    gctl() { "$CTL" --socket "$GSOCK" "$@"; }
+    guest_gamemode() { # <survival|creative> -> the observed mode (the HOST console sets it)
+        local want=$1 mode=""
+        for _ in $(seq 1 10); do
+            ctl command "gamemode $want Guest" >/dev/null 2>&1 || true
+            gctl wait 5 >/dev/null
+            mode=$(gctl state | jq -r '.gamemode // "?"')
+            [ "$mode" = "$want" ] && break
+        done
+        printf '%s' "$mode"
+    }
+    guest_give() { # <item id>: stock one through the HOST console (a guest is not op)
+        local item=$1
+        for _ in 1 2; do
+            ctl command "give Guest $item 1" >/dev/null 2>&1 || true
+            gctl wait 5 >/dev/null
+            gctl inventory | jq -c '.counts' | grep -q "\"$item\":" && return 0
+        done
+        return 1
+    }
+    gsize() { # the guest's own /foodlist size, parsed
+        gctl chat "/foodlist size" >/dev/null
+        gctl wait 5 >/dev/null
+        gctl messages 8 | jq -r '.chat[]' | grep -o '[0-9]* unique foods eaten' | head -1 | awk '{print $1}'
+    }
+    gconnect() { # <lan port>: (re)start the guest client and join
+        rm -f "$GSOCK"
+        HORIZON_HOME=$SCRATCH/guest timeout 180 "$CTL" --socket "$GSOCK" launch \
+            --game "$GAME" --headless --resources "$RES" --no-pause >/dev/null \
+            || fail "guestsync leg: guest launch failed"
+        local state="" reply
+        for _ in $(seq 1 90); do
+            state=$(gctl state 2>/dev/null || true)
+            [ "$(jq -r '.screen // empty' <<<"${state:-null}" 2>/dev/null)" = "title" ] && break
+            sleep 2
+        done
+        reply=$("$CTL" --socket "$GSOCK" connect "127.0.0.1:$1" Guest 2>&1 || true)
+        echo "  guest connect: $reply"
+        # The join is the playing screen; the player-list field may stay null on a
+        # headless client, so echo it and let the gamemode readback prove the body.
+        for _ in $(seq 1 90); do
+            state=$(gctl state 2>/dev/null || true)
+            [ "$(jq -r '.screen // empty' <<<"${state:-null}" 2>/dev/null)" = "playing" ] && break
+            sleep 2
+        done
+        echo "  guest screen=$(jq -r '.screen // "?"' <<<"${state:-null}" 2>/dev/null) players=$(jq -c '.server.players // "?"' <<<"${state:-null}" 2>/dev/null)"
+        [ "$(jq -r '.screen // empty' <<<"${state:-null}" 2>/dev/null)" = "playing" ] \
+            || fail "guestsync leg: guest did not join"
+    }
+    open_lan() {
+        local port
+        port=$(ctl lan open 0 commands | jq -r '.port')
+        [ "$port" != "null" ] || fail "guestsync leg: the host did not open its world to LAN"
+        echo "  LAN port $port" >&2
+        printf '%s' "$port"
+    }
+
+    port=$(open_lan)
+    gconnect "$port"
+    mode=$(guest_gamemode creative)
+    echo "guest game mode for the eat: $mode (creative)"
+    [ "$mode" = creative ] || fail "guestsync leg: guest did not switch to creative (gamemode=$mode)"
+    guest_give minecraft:bread || fail "guestsync leg: guest bread missing after give"
+    gctl select minecraft:bread
+    gctl use-item --hold 2.2
+    gctl wait 20 >/dev/null
+    n=$(gsize)
+    echo "guest size after eating bread: ${n:-<no reply>}"
+    [ "$n" = 1 ] || fail "guestsync leg: expected 1 food for the guest before the restart, got ${n:-nothing}"
+
+    echo "== guest leaves; the host saves and the world file is deleted =="
+    gctl quit >/dev/null 2>&1 || true
+    sleep 2
+    list_reply=""
+    for _ in $(seq 1 40); do
+        list_reply=$(ctl command "list" 2>/dev/null || true)
+        echo "$list_reply" | grep -q 'Guest' || break
+        ctl wait 5 >/dev/null 2>&1 || true
+    done
+    echo "players after the guest left: ${list_reply:-<?>}"
+    ctl quit >/dev/null 2>&1 || true
+    sleep 5
+    playerdata_report
+    [ -s "$store" ] || fail "guestsync leg: missing history file $store before the delete"
+    grep -q 'minecraft:bread' "$store" || fail "guestsync leg: the guest's bread is not in the world file: $(cat "$store")"
+    echo "history file before the delete: $(wc -l < "$store") lines"
+    cp "$store" "$SCRATCH/foods.tsv.saved"
+    rm -f "$store"
+    [ ! -e "$store" ] || fail "guestsync leg: could not delete $store"
+    echo "history file deleted: only saved player data can bring the guest's food back"
+    launch
+    [ ! -e "$store" ] || fail "guestsync leg: the history file reappeared before any history change"
+    port=$(open_lan)
+    gconnect "$port"
+    gctl wait 40 >/dev/null
+    n=$(gsize)
+    want=1
+    if [ "$SELFTEST" = 1 ]; then want=2; fi
+    echo "guest size after the restart: ${n:-<no reply>} (expected $want)"
+    if [ "$n" != "$want" ]; then
+        if [ "$SELFTEST" = 1 ]; then
+            fail "SELFTEST guestsync: inverted guest-size expectation (selftest, must fail): expected $want, got ${n:-nothing}"
+        fi
+        fail "guestsync leg: expected the guest's saved attachment to restore $want food(s), got ${n:-nothing}"
+    fi
+    echo "guest size restored from its saved attachment (the world file was deleted)"
+    cp "$SCRATCH/foods.tsv.saved" "$store" 2>/dev/null || true
+    gctl quit >/dev/null 2>&1 || true
+    ctl quit >/dev/null 2>&1 || true
+    sleep 2
+    trap - EXIT
+    rm -rf "$SCRATCH" 2>/dev/null || true
+    echo "PASS: a LAN guest's one-food history survived deleting the world file and a full relaunch (read from the guest's saved player data)"
     echo "EXIT:0"
     exit 0
 fi
@@ -657,7 +1037,7 @@ expect_progress "Next milestone at 5 foods (1 to go)"
 echo "== fifth food reaches the first milestone =="
 eat minecraft:cooked_beef
 if [ "$SELFTEST" = 1 ]; then
-    expect_health 20 "SELFTEST: inverted fifth-food expectation (must fail)"
+    expect_health 20 "SELFTEST: inverted fifth-food expectation (selftest, must fail)"
 elif [ "$MODE" = control ]; then
     expect_health 20 "control: config turns the bonus off"
 else
@@ -759,9 +1139,90 @@ esac
 gctl quit >/dev/null 2>&1 || true
 sleep 1
 
+echo "== attachment store: an online history survives losing the world file =="
+store="$SCRATCH/saves/$WORLD/$STORE_DIR/foods.tsv"
+[ -s "$store" ] || fail "attachment leg: missing history file $store before the backup"
+cp "$store" "$SCRATCH/foods.tsv.saved"
+echo "history file backed up: $(wc -l < "$store") lines"
+n=$(size)
+[ "$n" = 5 ] || fail "attachment leg: expected 5 foods before the restart, got $n"
+# The command's `player` argument selects online players only (mod_api
+# CommandArgumentValue::Player: "The single online player selected by a
+# `player` argument"), so an offline player's file record cannot be named.
+# This probe records that refusal; the SDK quote is the blocker's evidence.
+# Wait for the guest's disconnect to reach the server first, or the probe
+# would legitimately read a still-online guest.
+list_reply=""
+for _ in $(seq 1 40); do
+    list_reply=$(ctl command "list" 2>/dev/null || true)
+    echo "$list_reply" | grep -q 'Guest' || break
+    ctl wait 5 >/dev/null 2>&1 || true
+done
+echo "players after the guest left: $list_reply"
+chat_snapshot() { ctl messages 30 | jq -c '.chat // []'; }
+new_lines() {
+    jq -r -n --argjson b "$1" --argjson a "$2" '
+        ($b | group_by(.) | map({k: .[0], n: length})) as $B
+        | ($a | group_by(.) | map({k: .[0], n: length})) as $A
+        | [ $A[] | . as $x
+            | (($B | map(select(.k == $x.k)) | .[0].n) // 0) as $bn
+            | range(0; $x.n - $bn) | $x.k ]
+        | .[]'
+}
+offline_before=$(chat_snapshot)
+ctl chat "/foodlist size Guest" >/dev/null
+ctl wait 5 >/dev/null
+offline_after=$(chat_snapshot)
+offline_lines=$(new_lines "$offline_before" "$offline_after")
+echo "offline target new chat: $(echo "$offline_lines" | tr '\n' '|')"
+if grep -q 'unique foods eaten' <<<"$offline_lines"; then
+    fail "attachment leg: an offline target was read: $offline_lines"
+fi
+ctl quit >/dev/null 2>&1 || true
+sleep 3
+playerdata_report
+rm -f "$store"
+[ ! -e "$store" ] || fail "attachment leg: could not delete $store"
+echo "history file deleted: the player's saved attachment is the only copy"
+launch
+[ ! -e "$store" ] || fail "attachment leg: the history file reappeared before any history change"
+n=$(size)
+[ "$n" = 5 ] || fail "attachment leg: expected 5 foods from the saved attachment, got $n"
+expect_health 24 "attachment leg: the saved attachment restores the milestone bonus"
+echo "size 5 after the world file was deleted (from the player's saved attachment)"
+
+echo "== attachment store: a clear reaches the attachment =="
+ctl chat "/foodlist clear" >/dev/null
+ctl wait 8
+n=$(size)
+[ "$n" = 0 ] || fail "attachment leg: clear left $n foods"
+ctl quit >/dev/null 2>&1 || true
+sleep 3
+playerdata_report
+rm -f "$store"
+launch
+n=$(size)
+[ "$n" = 0 ] || fail "attachment leg: a cleared attachment came back as $n"
+echo "size 0 after the clear, with the world file deleted again (the attachment was cleared)"
+ctl quit >/dev/null 2>&1 || true
+sleep 3
+
+echo "== world file: still the store for players with no attachment record =="
+cp "$SCRATCH/foods.tsv.saved" "$store"
+[ -s "$store" ] || fail "attachment leg: restoring the history file failed"
+launch
+n=$(size)
+[ "$n" = 5 ] || fail "attachment leg: expected 5 foods from the restored world file, got $n"
+expect_health 24 "attachment leg: the restored world file restores the bonus"
+echo "size 5 from the restored world file (the file still feeds the store)"
+ctl quit >/dev/null 2>&1 || true
+sleep 3
+rm -f "$SCRATCH/foods.tsv.saved"
+echo "PASS: the online history survived the world file being deleted (saved attachment), a clear reached the attachment, and the restored file still fed the store"
+
 ctl quit >/dev/null 2>&1 || true
 trap - EXIT
 sleep 2
 rm -rf "$SCRATCH" 2>/dev/null || true
-echo "PASS: 4 foods stayed 20, 5 reached 24, a re-eat and a sixth stayed 24, a potion was ignored, clear returned to 20, 24 survived a restart, sync replied exactly, milestone progress parsed at every size, and a guest got the exact other-player refusal"
+echo "PASS: 4 foods stayed 20, 5 reached 24, a re-eat and a sixth stayed 24, a potion was ignored, clear returned to 20, 24 survived a restart, sync replied exactly, milestone progress parsed at every size, a guest got the exact other-player refusal, and the saved attachment restored the history after the world file was deleted (a clear reached it, a restored file still fed the store)"
 echo "EXIT:0"
