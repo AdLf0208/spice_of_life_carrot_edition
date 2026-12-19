@@ -10,8 +10,10 @@ the twenty-fifth to 40. A re-eaten food, a filtered food (below `minimum_food_va
 blacklisted, or outside a non-empty whitelist) and a consumable that is not food do not
 count. The crafted Food Book (book + carrot) opens a readout menu of the foods that count;
 `/foodlist size|sync|clear [target]` remains the command form, and a filtered food's tooltip
-names why it does not count (`/foodlist tooltip` reports the held stack's line), and reaching
-a milestone plays the level-up sound.
+names why it does not count (`/foodlist tooltip` reports the held stack's line, with its
+colour); the tooltip can be switched off with `food_tooltip_enabled`, and reaching
+a milestone plays the level-up sound. The history is saved in the world file and
+mirrored into the player's own saved attachment; the world file stays the durable record.
 
 ## The package (flat SDK layout, mod API 0.2)
 
@@ -22,7 +24,8 @@ Cargo.toml              one crate; its only dependency is the pinned SDK's API c
 src/lib.rs              the one `impl mod_api::Hooks` — the twelve moments, the health write,
                         the three /foodlist usages
 src/config.rs           config/solcarrot.conf through the host's own config service
-src/store.rs            the history file in the save's mod data folder
+src/store.rs            the history file in the save's mod data folder and the player's
+                        saved attachment
 src/runtime.rs          the pure rules (food set, filters, milestones, health maths, the
                         config and history formats) with their unit tests
 LICENSE                 LGPL-2.1, the upstream licence
@@ -38,19 +41,18 @@ them is part of an SDK package.
 
 ## Building
 
+The build/test pipeline is hosted (GitHub Actions on the author repo's
+`test/github-actions-solcarrot` branch); the workflow runs fmt, tests, clippy,
+the package build twice (byte-identical) with `check`/`fits`, and the e2e legs:
+
 ```sh
-ports/tools/build-slot.sh run --job sdk-solcarrot --port ports/solcarrot --step test \
-    -- bash -c 'cd ports/solcarrot && cargo test'
-ports/tools/build-slot.sh run --job sdk-solcarrot --port ports/solcarrot --step build \
-    -- bash -c 'cd ports/solcarrot && rm -f Cargo.lock && cargo horizon-mod build'
-ports/tools/build-slot.sh run --job sdk-solcarrot --port ports/solcarrot --step check \
-    -- bash -c 'cd ports/solcarrot && cargo horizon-mod check solcarrot.hmod &&
-        cargo horizon-mod fits solcarrot.hmod --build nightly'
+ports/tools/gh-slice.sh prepare solcarrot    # test branch + workflow
+ports/tools/gh-slice.sh dispatch solcarrot   # prints the run id
+ports/tools/gh-slice.sh mirror solcarrot <run-id>  # logs + delivered .hmod
 ```
 
 `cargo horizon-mod` fetches the pinned SDK into `.horizon/sdk/` (gitignored, never packed).
-`build` packs the `.hmod`; the game build is the launcher's
-(`horizon-launcher native-build . --instance <instance> --trust-native-code`).
+`build` packs the `.hmod`; `mirror` deploys the hosted artifact to `solcarrot.hmod` here.
 
 ## Licence
 

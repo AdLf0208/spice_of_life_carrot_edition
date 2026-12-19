@@ -51,6 +51,10 @@ run-name: test-pipeline ${{ github.event.inputs.selftest_name || '1' }} ${{ gith
         description: "Runner label for both jobs (default ubuntu-24.04; managed GitHub runners e.g. sengi-basic-4-ubuntu-2404 / groundbox-2vcpu-ubuntu-2404)"
         required: false
         default: "ubuntu-24.04"
+      leg:
+        description: "e2e leg env to enable for both legs (CLIENTSYNC, FOODBOOK, SOUNDS, FILTERRESET)"
+        required: false
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -65,6 +69,7 @@ env:
   # file from the template): gh workflow run test-pipeline.yml \
   #   --ref test/github-actions-solcarrot -f selftest_name=block-ancientleaves-empty
   SELFTEST_NAME: "${{ github.event.inputs.selftest_name || '1' }}"
+  LEG_NAME: "${{ github.event.inputs.leg }}"
   BUILD_PACKAGE_IF_MISSING: "false" # ADAPT: "true" only if tools/e2e.sh hard-requires a root <mod>.hmod (botanypots lesson: published repos carry none)
   LAUNCHER_VERSION: "0.2.110"
   LAUNCHER_TARBALL_SHA: 1d5b42bde5f8bf3618e179ef718f50a1eeea61144519d13cf8ce0e063750d0ab
@@ -644,6 +649,7 @@ jobs:
               CONTROL_GAME="$E2E_ROOT/exports/control/horizon-client" \
               RES="$RES_DIR" HORIZON_RES="$RES_DIR" \
               E2E_TMP="$E2E_ROOT/scratch" \
+              ${{ github.event.inputs.leg != '' && format('{0}=1', github.event.inputs.leg) || 'LEGNONE=0' }} \
               SOCK="$E2E_ROOT/scratch/$MOD_ID-e2e.sock" GSOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-guest.sock" \
               SHOT_DIR="$PWD/e2e-shots" LOG="$RUNNER_TEMP/e2e-transcript.log" \
               timeout 9000 bash tools/e2e.sh > "$RUNNER_TEMP/e2e-human.log" 2>&1
@@ -660,8 +666,13 @@ jobs:
           # says "(selftest, must fail)", every family inversion
           # "(selftest: must fail)". A leg that exits non-zero elsewhere is
           # retried, never accepted.
-          marker='(selftest, must fail)'
-          [ "$SELFTEST_NAME" = "1" ] || marker='(selftest: must fail)'
+          case "${LEG_NAME:-}" in
+            CLIENTSYNC) marker='FAIL: clientsync leg:' ;;
+            FOODBOOK) marker='FAIL: SELFTEST foodbook:' ;;
+            SOUNDS) marker='FAIL: SELFTEST sounds:' ;;
+            FILTERRESET) marker='FAIL: SELFTEST reset:' ;;
+            *) marker='(selftest, must fail)'; [ "$SELFTEST_NAME" = "1" ] || marker='(selftest: must fail)' ;;
+          esac
           ok=0
           for attempt in 1 2 3; do
             env GAME="$E2E_ROOT/exports/$MOD_ID/horizon-client" \
@@ -669,6 +680,7 @@ jobs:
                 CONTROL_GAME="$E2E_ROOT/exports/control/horizon-client" \
                 RES="$RES_DIR" HORIZON_RES="$RES_DIR" \
                 E2E_TMP="$E2E_ROOT/scratch" \
+                ${{ github.event.inputs.leg != '' && format('{0}=1', github.event.inputs.leg) || 'LEGNONE=0' }} \
                 SOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-selftest-$attempt.sock" GSOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-selftest-guest-$attempt.sock" \
                 SHOT_DIR="$PWD/e2e-shots" LOG="$RUNNER_TEMP/e2e-selftest-transcript-$attempt.log" \
                 SELFTEST="$SELFTEST_NAME" \
