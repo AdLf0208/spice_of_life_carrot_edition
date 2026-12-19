@@ -669,7 +669,7 @@ jobs:
           case "${LEG_NAME:-}" in
             CLIENTSYNC) marker='FAIL: clientsync leg:' ;;
             FOODBOOK) marker='FAIL: SELFTEST foodbook:' ;;
-            SOUNDS) marker='FAIL: SELFTEST sounds:' ;;
+            SOUNDS) marker='FAIL: sounds leg: expected levelup delta 2' ;;
             FILTERRESET) marker='FAIL: SELFTEST reset:' ;;
             *) marker='(selftest, must fail)'; [ "$SELFTEST_NAME" = "1" ] || marker='(selftest: must fail)' ;;
           esac
