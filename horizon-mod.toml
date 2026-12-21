@@ -1,13 +1,13 @@
 id = "solcarrot"
 name = "Spice of Life: Carrot Edition"
-version = "0.2.6"
+version = "0.2.10"
 description = """A port of Spice of Life: Carrot Edition for Horizon: every player keeps the set of
 foods they have eaten, and each configured milestone of unique foods raises their max health by
 2 * hearts_per_milestone (default 5/10/15/20/25 foods, +2 hearts each, so 5 foods reach 24).
 Filtered foods (below minimum_food_value, blacklisted or outside a non-empty whitelist) are
 remembered but do not count. The crafted Food Book (book + carrot) opens a readout menu of the
 foods that count; /foodlist size|sync|clear remains the command form, and a filtered food's
-tooltip names why it does not count, and reaching a milestone plays the level-up sound. The history is a file
+tooltip names why it does not count, an allowed food's tooltip says whether it is nourishing enough and already eaten, and reaching a milestone plays the level-up sound. At 0.2.8 a non-integrated client's player receives their eaten history over a typed sync packet (on join, on eating a new food, on /foodlist sync and after a clear), so a LAN guest's drawn tooltip eaten variants agree with the server probe. The history is a file
 under the world's own mod data."""
 authors = ["Cazsius", "AdLf0208"]
 # A native mod: Rust in src/, compiled by the launcher against the game build [native] pins,
