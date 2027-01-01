@@ -71,6 +71,9 @@ const MILESTONE_SOUND_ID: &str = "minecraft:entity.player.levelup";
 #[derive(Default)]
 struct PlayerState {
     history: FoodHistory,
+    /// How many of them count. None after a change of the history or the config: the count
+    /// reads every food's components, and the health check asks for it each tick.
+    counted: Option<usize>,
 }
 
 /// Everything the hooks share: the settings in force and every loaded history.
@@ -78,6 +81,17 @@ struct PlayerState {
 struct Core {
     config: Config,
     players: BTreeMap<u128, PlayerState>,
+    /// The open world's file was read. Until then nothing is saved, so a file that could not be
+    /// read is not replaced by an empty one.
+    loaded: bool,
+}
+
+impl Core {
+    /// New rules: every count is taken again.
+    fn configure(&mut self, config: Config) {
+        self.config = config;
+        self.players.values_mut().for_each(|state| state.counted = None);
+    }
 }
 
 /// The session state. `Hooks: Send + Sync`, so it is a `Mutex`, and the macro boxes one
@@ -136,20 +150,28 @@ impl Hooks for Mod {
     ) {
         let config = config::load(&*host);
         let mut guard = core();
-        guard.get_or_insert_with(Core::default).config = config;
+        let core = guard.get_or_insert_with(Core::default);
+        core.players.clear();
+        core.loaded = false;
+        core.configure(config);
     }
 
     /// The worlds are open and the tick loop has not run: load this world's history file.
     fn server_started(&self, host: &mut dyn ServerHost, _event: &mut ServerStartedEvent) {
-        let players = store::load(&*host);
+        let read = store::load(&*host);
         let mut guard = core();
         let core = guard.get_or_insert_with(Core::default);
         core.players.clear();
-        core.players.extend(
-            players
-                .into_iter()
-                .map(|(uuid, history)| (uuid, PlayerState { history })),
-        );
+        core.loaded = read.is_ok();
+        match read {
+            Ok(players) => core.players.extend(players.into_iter().map(|(uuid, history)| {
+                let counted = None;
+                (uuid, PlayerState { history, counted })
+            })),
+            Err(error) => {
+                eprintln!("[solcarrot] foods.tsv could not be read and is left alone: {error:?}");
+            }
+        }
     }
 
     /// A world closed (finally, or with a failed save): flush the history file.
@@ -204,7 +226,7 @@ impl Hooks for Mod {
         };
         if consume_config_reload_request() {
             let fresh = config::load(&*host);
-            core().get_or_insert_with(Core::default).config = fresh;
+            core().get_or_insert_with(Core::default).configure(fresh);
         }
         let config = config_snapshot().unwrap_or_default();
         apply_health(host, event.player, &config);
@@ -221,6 +243,7 @@ impl Hooks for Mod {
         }
         if let Some(state) = core.players.get_mut(&event.player) {
             state.history.clear();
+                state.counted = None;
         }
         save(&*host, core);
     }
@@ -426,6 +449,7 @@ impl Hooks for Mod {
                     let core = guard.get_or_insert_with(Core::default);
                     if let Some(state) = core.players.get_mut(&uuid) {
                         state.history.clear();
+                state.counted = None;
                     }
                     save(&*host, core);
                     core.config.clone()
@@ -523,6 +547,7 @@ fn record_food(host: &mut dyn ServerHost, stack: &ItemStack) {
         let before = counted_in(core, &*host, uuid);
         let added = {
             let state = core.players.entry(uuid).or_default();
+            state.counted = None;
             state.history.record(&item, nutrition, &config)
         };
         let after = counted_in(core, &*host, uuid);
@@ -562,11 +587,16 @@ fn record_food(host: &mut dyn ServerHost, stack: &ItemStack) {
 
 /// The stored counted-food total and the active settings.
 fn counted(host: &dyn Host, uuid: u128) -> (usize, Config) {
-    let guard = core();
-    let Some(core) = guard.as_ref() else {
+    let mut guard = core();
+    let Some(core) = guard.as_mut() else {
         return (0, Config::default());
     };
-    (counted_in(core, host, uuid), core.config.clone())
+    let known = core.players.get(&uuid).and_then(|state| state.counted);
+    let count = known.unwrap_or_else(|| counted_in(core, host, uuid));
+    if let Some(state) = core.players.get_mut(&uuid) {
+        state.counted = Some(count);
+    }
+    (count, core.config.clone())
 }
 
 /// The jar's disabled-by-blacklist tooltip line (`tooltip.solcarrot.disabled.blacklist`).
@@ -671,8 +701,8 @@ fn counted_in(core: &Core, host: &dyn Host, uuid: u128) -> usize {
 /// Apply (or update) this mod's max-health modifier and scale current health by the ratio of
 /// the new maximum to the old, as upstream's `MaxHealthHandler` does.
 ///
-/// The modifier is transient: the history file is authoritative and the next tick after a
-/// respawn or a dimension change reapplies it, so nothing is saved twice.
+/// The modifier is saved with the player, as upstream's is. A transient one is gone when the player
+/// is loaded again: the game cuts their health to 20, and scaling that up healed them.
 fn apply_health(host: &mut dyn ServerHost, player: PlayerRef, config: &Config) {
     let (count, _) = counted(&*host, player.uuid());
     let desired = f64::from(health_modifier_amount(count, config));
@@ -698,7 +728,7 @@ fn apply_health(host: &mut dyn ServerHost, player: PlayerRef, config: &Config) {
         &mut *host,
         MAX_HEALTH,
         modifier,
-        ModifierLifetime::Transient,
+        ModifierLifetime::Permanent,
     ) {
         return;
     }
@@ -713,6 +743,9 @@ fn apply_health(host: &mut dyn ServerHost, player: PlayerRef, config: &Config) {
 
 /// Write the history file with every non-empty player's foods.
 fn save(host: &dyn ServerHost, core: &Core) {
+    if !core.loaded {
+        return;
+    }
     let players: BTreeMap<u128, FoodHistory> = core
         .players
         .iter()
