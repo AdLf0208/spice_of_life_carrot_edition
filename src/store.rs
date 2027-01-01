@@ -7,22 +7,20 @@
 
 use std::collections::BTreeMap;
 
-use mod_api::{ConfigPath, ServerHost};
+use mod_api::{ConfigFileError, ConfigPath, ServerHost};
 
 use crate::runtime::{FoodHistory, format_store, parse_store};
 
 /// The file's name inside the save's `horizon-mod-data/solcarrot/` folder.
 pub const STORE_FILE: &str = "foods.tsv";
 
-/// The stored histories, by player UUID. A missing, unreadable or malformed file is an
-/// empty history, never a failed world open.
-pub fn load(host: &dyn ServerHost) -> BTreeMap<u128, FoodHistory> {
-    let Ok(path) = ConfigPath::new(STORE_FILE) else {
-        return BTreeMap::new();
-    };
-    match host.world_data_files().read(&path) {
-        Ok(bytes) => parse_store(&String::from_utf8_lossy(&bytes)),
-        Err(_) => BTreeMap::new(),
+/// The stored histories, by player UUID; a world without the file has none yet. An error means it
+/// is not known what the file holds: it must not be written over.
+pub fn load(host: &dyn ServerHost) -> Result<BTreeMap<u128, FoodHistory>, ConfigFileError> {
+    match host.world_data_files().read(&ConfigPath::new(STORE_FILE)?) {
+        Ok(bytes) => Ok(parse_store(&String::from_utf8_lossy(&bytes))),
+        Err(ConfigFileError::NotFound) => Ok(BTreeMap::new()),
+        Err(error) => Err(error),
     }
 }
 
